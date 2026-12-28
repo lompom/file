@@ -254,6 +254,24 @@ static inline NSArray *WQPatchBlocks(NSArray *lines, NSString **problem)
     return files;
 }
 
+// "Repository: owner/name" and "Branch: name" lines above the first change.
+// nil unless the patch names both.
+static inline NSDictionary *WQPatchTarget(NSString *patch)
+{
+    NSString *repo = nil, *branch = nil;
+    NSCharacterSet *space = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    for (NSString *line in WQPatchLines(patch)) {
+        if (WQPatchStarts(line, @"diff --git ") || WQPatchStarts(line, @"--- ") || WQPatchStarts(line, @"=== ")
+            || WQPatchStarts(line, @"*** Begin Patch") || WQPatchStarts(line, @"<<<<<<< ")) break;
+        if (WQPatchStarts(line, @"Repository: ")) repo = [[line substringFromIndex:12] stringByTrimmingCharactersInSet:space];
+        if (WQPatchStarts(line, @"Branch: ")) branch = [[line substringFromIndex:8] stringByTrimmingCharactersInSet:space];
+    }
+    if ([repo componentsSeparatedByString:@"/"].count != 2 || !WQPatchGoodPath(repo) || !WQPatchGoodPath(branch)
+        || [repo rangeOfString:@"?"].location != NSNotFound || [repo rangeOfString:@"#"].location != NSNotFound
+        || [branch rangeOfString:@" "].location != NSNotFound) return nil;
+    return [NSDictionary dictionaryWithObjectsAndKeys:repo, @"repo", branch, @"branch", nil];
+}
+
 // nil with *problem set when the patch cannot be used.
 static inline NSArray *WQPatchParse(NSString *patch, NSString **problem)
 {

@@ -63,6 +63,10 @@ int main(void)
         assert(Refused(@"*** Begin Patch\n*** Update File: f\n@@\n-b\n+B\n"));       // cut short
         assert(Refused(@"*** Begin Patch\n*** Delete File: ../x\n*** End Patch\n"));
         assert([Apply(@"a\nb\nc\n", HEAD @"@@\n a\n-b\n+B\n") isEqualToString:@"a\nB\nc\n"]);
+        NSDictionary *target = WQPatchTarget(@"Repository: me/app\r\nBranch: fix/x\r\n\n--- a/f\n+++ b/f\n");
+        assert([[target objectForKey:@"repo"] isEqualToString:@"me/app"] && [[target objectForKey:@"branch"] isEqualToString:@"fix/x"]);
+        assert(!WQPatchTarget(@"Repository: me/app\n--- a/f\n+++ b/f\nBranch: main\n"));   // below the change
+        assert(!WQPatchTarget(@"Repository: ../x\nBranch: main\n"));
         puts("WQPatchTests: PASS");
     }
     return 0;

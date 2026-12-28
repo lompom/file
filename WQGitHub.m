@@ -2784,10 +2784,22 @@ static void WQBuildBlocked(UIViewController *list, NSString *repo, NSString *blo
     WQGHChoose(list, blocked, @[WQGHChoice(@"Choose Build Workflow", ^{ WQBuildPick(list, repo); })]);
 }
 
-static void WQApplyReview(UIViewController *from, NSString *repo, NSString *branch, NSString *name, WQApplyMake make)
+// Workflows, links and submodules are always reviewed by hand.
+static BOOL WQApplyUnattended(NSArray *changes)
+{
+    for (NSDictionary *change in changes)
+        if ([[change[@"path"] lowercaseString] hasPrefix:@".github/"] || [change[@"mode"] isEqual:@"120000"]
+            || [change[@"mode"] isEqual:@"160000"]) return NO;
+    return changes.count > 0;
+}
+
+static void WQApplyShow(UIViewController *from, NSString *repo, NSString *branch, NSString *name, WQApplyMake make, BOOL now)
 {
     NSMutableDictionary *state = [NSMutableDictionary dictionary];
-    WQGHPush(from, @"Review", ^(WQGHRows done) {
+    WQGitHubList *page = [[WQGitHubList alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    page.title = @"Review";
+    __weak WQGitHubList *weakPage = page;
+    page.loader = ^(WQGHRows done) {
         NSString *sha = state[@"sha"], *target = state[@"branch"];
         if (sha) {
             NSArray *rows = @[WQGHRow(@"Committed", [NSString stringWithFormat:@"%@@%@", repo, target], ^(UIViewController *__unused list) {}),
@@ -2847,8 +2859,27 @@ static void WQApplyReview(UIViewController *from, NSString *repo, NSString *bran
                 [rows addObject:WQGHRow(path, what, ^(UIViewController *list) { WQApplyShowChange(list, ready, change); })];
             }
             done(rows, nil);
+            // Once only: a refresh never commits again.
+            BOOL first = !state[@"tried"];
+            state[@"tried"] = @YES;
+            WQGitHubList *shown = weakPage;
+            if (now && first && !problem && shown && WQApplyUnattended(ready[@"changes"]))
+                WQApplyRun(shown, ready, name, nil, state);
         });
-    });
+    };
+    if (!now) { [from.navigationController pushViewController:page animated:YES]; return; }
+    UINavigationController *window = [[WQGitHubWindow alloc] initWithRootViewController:page];
+    __weak UINavigationController *weakWindow = window;
+    page.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose
+        primaryAction:[UIAction actionWithHandler:^(UIAction *__unused a) {
+            [weakWindow dismissViewControllerAnimated:YES completion:nil];
+        }]];
+    [from presentViewController:window animated:YES completion:nil];
+}
+
+static void WQApplyReview(UIViewController *from, NSString *repo, NSString *branch, NSString *name, WQApplyMake make)
+{
+    WQApplyShow(from, repo, branch, name, make, NO);
 }
 
 // Repo, then branch, then whatever `next` shows.
@@ -3232,6 +3263,73 @@ static NSData *WQApplyRead(NSURL *url, NSUInteger limit)
     return data.length <= limit ? data : nil;
 }
 
+// Tries the patch on each branch in turn. Stops at a second match, or when a
+// branch could not be checked or already has the change.
+static void WQApplyTry(NSArray *places, NSUInteger index, WQApplyMake make, NSMutableArray *hits, void (^done)(NSDictionary *hit))
+{
+    if (index == places.count) { done(hits.count == 1 ? hits.firstObject : nil); return; }
+    NSDictionary *place = places[index];
+    WQApplyPrepare(place[@"repo"], place[@"branch"], make, ^(NSDictionary *ready, NSString *problem) {
+        if (!ready || [problem hasPrefix:@"Nothing to change"]) { done(nil); return; }
+        if (!problem) [hits addObject:place];
+        if (hits.count > 1) { done(nil); return; }
+        WQApplyTry(places, index + 1, make, hits, done);
+    });
+}
+
+// The one branch a patch fits, among the 10 last pushed repositories. nil when
+// none or several fit, or when there are too many branches to be sure.
+static void WQApplyFind(NSArray *files, void (^done)(NSDictionary *hit))
+{
+    // A patch of new files only fits anywhere.
+    BOOL edits = NO;
+    for (NSDictionary *file in files) if (file[@"old"]) edits = YES;
+    if (!edits || !WQGHToken()) { done(nil); return; }
+    WQGHSend(@"GET", @"/user/repos?per_page=10&sort=pushed", nil, NO, ^(id repos, NSString *error) {
+        if (error || ![repos isKindOfClass:NSArray.class]) { done(nil); return; }
+        NSMutableArray *places = [NSMutableArray array];
+        __block NSUInteger left = [repos count];
+        __block BOOL unsure = NO;
+        if (!left) { done(nil); return; }
+        for (NSDictionary *repo in repos) {
+            NSString *full = repo[@"full_name"];
+            WQGHSend(@"GET", [NSString stringWithFormat:@"/repos/%@/branches?per_page=30", full], nil, NO,
+                ^(id branches, NSString *problem) {
+                if (problem || ![branches isKindOfClass:NSArray.class] || [branches count] == 30) unsure = YES;
+                else for (NSDictionary *entry in branches)
+                    [places addObject:@{@"repo": full, @"branch": entry[@"name"]}];
+                if (--left) return;
+                if (unsure) done(nil);
+                else WQApplyTry(places, 0, WQApplyPatch(files), [NSMutableArray array], done);
+            });
+        }
+    });
+}
+
+// Applies straight away where the patch says, or to the only branch it fits;
+// otherwise asks.
+static void WQApplyRoute(UIViewController *from, NSString *patch, NSString *name, NSArray *files)
+{
+    void (^apply)(NSDictionary *) = ^(NSDictionary *place) {
+        if (place) WQApplyShow(from, place[@"repo"], place[@"branch"], name, WQApplyPatch(files), YES);
+        else WQApplyPickRepo(from, @"Apply Patch To", ^(UIViewController *list, NSString *repo, NSString *branch) {
+            WQApplyReview(list, repo, branch, name, WQApplyPatch(files));
+        });
+    };
+    NSDictionary *named = WQPatchTarget(patch);
+    if (named) { apply(named); return; }
+    UIAlertController *wait = [UIAlertController alertControllerWithTitle:@"Finding the branch…" message:nil
+        preferredStyle:UIAlertControllerStyleAlert];
+    __block BOOL cancelled = NO;
+    [wait addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel
+        handler:^(UIAlertAction *__unused a) { cancelled = YES; }]];
+    [from presentViewController:wait animated:YES completion:^{
+        WQApplyFind(files, ^(NSDictionary *hit) {
+            if (!cancelled) [wait dismissViewControllerAnimated:YES completion:^{ apply(hit); }];
+        });
+    }];
+}
+
 static void WQApplyOpenPatch(UIViewController *from, NSURL *url)
 {
     NSData *data = WQApplyRead(url, WQApplyMaxPatchBytes);
@@ -3241,9 +3339,7 @@ static void WQApplyOpenPatch(UIViewController *from, NSURL *url)
     if (files.count > WQApplyMaxPatchFiles) { files = nil; problem = @"The patch changes more than 1000 files."; }
     NSString *name = url.lastPathComponent;
     if (!files) { WQGHRefused(from, problem, WQReportRejected(nil, nil, nil, name, problem, nil)); return; }
-    WQApplyPickRepo(from, @"Apply Patch To", ^(UIViewController *list, NSString *repo, NSString *branch) {
-        WQApplyReview(list, repo, branch, name, WQApplyPatch(files));
-    });
+    WQApplyRoute(from, patch, name, files);
 }
 
 static void WQApplyPaste(UIViewController *from, NSString *repo, NSString *branch)
@@ -3257,9 +3353,7 @@ static void WQApplyPaste(UIViewController *from, NSString *repo, NSString *branc
     if (files.count > WQApplyMaxPatchFiles) { files = nil; problem = @"The patch changes more than 1000 files."; }
     if (!files) { WQGHRefused(from, problem, WQReportRejected(repo, branch, nil, @"pasted patch", problem, nil)); return; }
     if (repo) { WQApplyReview(from, repo, branch, @"pasted patch", WQApplyPatch(files)); return; }
-    WQApplyPickRepo(from, @"Apply Patch To", ^(UIViewController *list, NSString *picked, NSString *on) {
-        WQApplyReview(list, picked, on, @"pasted patch", WQApplyPatch(files));
-    });
+    WQApplyRoute(from, patch, @"pasted patch", files);
 }
 
 // The ZIP's files by repo path, or nil with *problem set.
