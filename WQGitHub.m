@@ -2793,9 +2793,10 @@ static BOOL WQApplyUnattended(NSArray *changes)
     return changes.count > 0;
 }
 
-static void WQApplyShow(UIViewController *from, NSString *repo, NSString *branch, NSString *name, WQApplyMake make, BOOL now)
+static void WQApplyShow(UIViewController *from, NSString *repo, NSString *branch, NSString *name, WQApplyMake make, BOOL now, NSDictionary *found)
 {
     NSMutableDictionary *state = [NSMutableDictionary dictionary];
+    if (found) state[@"found"] = found;
     WQGitHubList *page = [[WQGitHubList alloc] initWithStyle:UITableViewStyleInsetGrouped];
     page.title = @"Review";
     __weak WQGitHubList *weakPage = page;
@@ -2826,7 +2827,7 @@ static void WQApplyShow(UIViewController *from, NSString *repo, NSString *branch
             });
             return;
         }
-        WQApplyPrepare(repo, branch, make, ^(NSDictionary *ready, NSString *problem) {
+        void (^show)(NSDictionary *, NSString *) = ^(NSDictionary *ready, NSString *problem) {
             NSMutableArray *rows = [NSMutableArray array];
             if (problem) {
                 NSArray *parts = [problem componentsSeparatedByString:@"\x1E"];
@@ -2865,7 +2866,12 @@ static void WQApplyShow(UIViewController *from, NSString *repo, NSString *branch
             WQGitHubList *shown = weakPage;
             if (now && first && !problem && shown && WQApplyUnattended(ready[@"changes"]))
                 WQApplyRun(shown, ready, name, nil, state);
-        });
+        };
+        // What the search fetched is used once; a refresh reads the branch again.
+        NSDictionary *kept = state[@"found"];
+        [state removeObjectForKey:@"found"];
+        if (kept) show(kept, nil);
+        else WQApplyPrepare(repo, branch, make, show);
     };
     if (!now) { [from.navigationController pushViewController:page animated:YES]; return; }
     UINavigationController *window = [[WQGitHubWindow alloc] initWithRootViewController:page];
@@ -2879,7 +2885,7 @@ static void WQApplyShow(UIViewController *from, NSString *repo, NSString *branch
 
 static void WQApplyReview(UIViewController *from, NSString *repo, NSString *branch, NSString *name, WQApplyMake make)
 {
-    WQApplyShow(from, repo, branch, name, make, NO);
+    WQApplyShow(from, repo, branch, name, make, NO, nil);
 }
 
 // Repo, then branch, then whatever `next` shows.
@@ -3263,47 +3269,39 @@ static NSData *WQApplyRead(NSURL *url, NSUInteger limit)
     return data.length <= limit ? data : nil;
 }
 
-// Tries the patch on each branch in turn. Stops at a second match, or when a
-// branch could not be checked or already has the change.
-static void WQApplyTry(NSArray *places, NSUInteger index, WQApplyMake make, NSMutableArray *hits, void (^done)(NSDictionary *hit))
-{
-    if (index == places.count) { done(hits.count == 1 ? hits.firstObject : nil); return; }
-    NSDictionary *place = places[index];
-    WQApplyPrepare(place[@"repo"], place[@"branch"], make, ^(NSDictionary *ready, NSString *problem) {
-        if (!ready || [problem hasPrefix:@"Nothing to change"]) { done(nil); return; }
-        if (!problem) [hits addObject:place];
-        if (hits.count > 1) { done(nil); return; }
-        WQApplyTry(places, index + 1, make, hits, done);
-    });
-}
-
-// The one branch a patch fits, among the 10 last pushed repositories. nil when
-// none or several fit, or when there are too many branches to be sure.
+// The last 3 repository branches patched from this device, checked at once. The
+// newest one the patch fits wins, without waiting for the older ones. nil when
+// none fits, or a newer one could not be checked or already has the change.
 static void WQApplyFind(NSArray *files, void (^done)(NSDictionary *hit))
 {
     // A patch of new files only fits anywhere.
     BOOL edits = NO;
     for (NSDictionary *file in files) if (file[@"old"]) edits = YES;
-    if (!edits || !WQGHToken()) { done(nil); return; }
-    WQGHSend(@"GET", @"/user/repos?per_page=10&sort=pushed", nil, NO, ^(id repos, NSString *error) {
-        if (error || ![repos isKindOfClass:NSArray.class]) { done(nil); return; }
-        NSMutableArray *places = [NSMutableArray array];
-        __block NSUInteger left = [repos count];
-        __block BOOL unsure = NO;
-        if (!left) { done(nil); return; }
-        for (NSDictionary *repo in repos) {
-            NSString *full = repo[@"full_name"];
-            WQGHSend(@"GET", [NSString stringWithFormat:@"/repos/%@/branches?per_page=30", full], nil, NO,
-                ^(id branches, NSString *problem) {
-                if (problem || ![branches isKindOfClass:NSArray.class] || [branches count] == 30) unsure = YES;
-                else for (NSDictionary *entry in branches)
-                    [places addObject:@{@"repo": full, @"branch": entry[@"name"]}];
-                if (--left) return;
-                if (unsure) done(nil);
-                else WQApplyTry(places, 0, WQApplyPatch(files), [NSMutableArray array], done);
-            });
-        }
-    });
+    NSMutableArray *places = [NSMutableArray array];
+    for (NSDictionary *entry in WQPatchHistory()) {
+        NSDictionary *place = @{@"repo": entry[@"repo"], @"branch": entry[@"branch"]};
+        if (![places containsObject:place]) [places addObject:place];
+        if (places.count == 3) break;
+    }
+    if (!edits || !places.count) { done(nil); return; }
+    NSMutableDictionary *answers = [NSMutableDictionary dictionary];
+    __block BOOL finished = NO;
+    for (NSUInteger i = 0; i < places.count; i++) {
+        NSDictionary *place = places[i];
+        WQApplyPrepare(place[@"repo"], place[@"branch"], WQApplyPatch(files), ^(NSDictionary *ready, NSString *problem) {
+            // yes: it fits. stop: ask instead. no: try the next one.
+            answers[@(i)] = !problem ? @{@"ready": ready, @"repo": place[@"repo"], @"branch": place[@"branch"]}
+                : !ready || [problem hasPrefix:@"Nothing to change"] ? @"stop" : @"no";
+            for (NSUInteger j = 0; !finished && j < places.count; j++) {
+                id answer = answers[@(j)];
+                if (!answer) return;
+                if ([answer isEqual:@"no"]) continue;
+                finished = YES;
+                done([answer isEqual:@"stop"] ? nil : answer);
+            }
+            if (!finished) { finished = YES; done(nil); }
+        });
+    }
 }
 
 // Applies straight away where the patch says, or to the only branch it fits;
@@ -3311,7 +3309,7 @@ static void WQApplyFind(NSArray *files, void (^done)(NSDictionary *hit))
 static void WQApplyRoute(UIViewController *from, NSString *patch, NSString *name, NSArray *files)
 {
     void (^apply)(NSDictionary *) = ^(NSDictionary *place) {
-        if (place) WQApplyShow(from, place[@"repo"], place[@"branch"], name, WQApplyPatch(files), YES);
+        if (place) WQApplyShow(from, place[@"repo"], place[@"branch"], name, WQApplyPatch(files), YES, place[@"ready"]);
         else WQApplyPickRepo(from, @"Apply Patch To", ^(UIViewController *list, NSString *repo, NSString *branch) {
             WQApplyReview(list, repo, branch, name, WQApplyPatch(files));
         });
