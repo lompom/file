@@ -111,7 +111,7 @@ static NSArray *wq_language_rules(NSString *language, NSRegularExpressionOptions
             @[@(WQSyntaxPreprocessor), @"@[\\w-]+"],
             // An unquoted data URL is taken in one step, so the rules below
             // never search inside it.
-            @[@(WQSyntaxString), @"url\\(\\s*data:[^)\\s\"']*+"],
+            @[@(WQSyntaxString), @"url\\(\\s*data:[^)\\s\"']*"],
             // Possessive names and a bounded look-ahead for "{": an unquoted
             // url(data:…) made every name rescan the rest of the blob.
             @[@(WQSyntaxKey), @"(?<![\\w-])-{0,2}[A-Za-z][\\w-]*+(?=\\s*:(?![:\\w]{0,200}\\s*\\{))"],
