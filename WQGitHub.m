@@ -97,7 +97,7 @@ static NSCache<NSString *, NSArray *> *WQGHReplies(void)
     return replies;
 }
 
-static void WQGHSend(NSString *method, NSString *path, NSDictionary *body, BOOL raw, void (^done)(id result, NSString *error))
+static void WQGHRequest(NSString *method, NSString *path, NSDictionary *body, BOOL raw, void (^done)(id result, NSString *error))
 {
     NSURL *url = [NSURL URLWithString:[@"https://api.github.com" stringByAppendingString:path]];
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
@@ -129,6 +129,40 @@ static void WQGHSend(NSString *method, NSString *path, NSDictionary *body, BOOL 
     }];
     task.delegate = [WQGHSameHost new];
     [task resume];
+}
+
+// A blob or tree asked for by its SHA never changes: it is fetched once, and
+// callers that ask while it is on the way share that one request.
+static void WQGHSend(NSString *method, NSString *path, NSDictionary *body, BOOL raw, void (^done)(id result, NSString *error))
+{
+    if (![method isEqualToString:@"GET"] || [path rangeOfString:@"/git/(blobs|trees)/[0-9a-f]{40}([?]recursive=1)?$"
+            options:NSRegularExpressionSearch].location == NSNotFound) {
+        WQGHRequest(method, path, body, raw, done);
+        return;
+    }
+    static NSCache *kept;
+    static NSMutableDictionary<NSString *, NSMutableArray *> *waiting;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        kept = [NSCache new];
+        kept.totalCostLimit = 32 * 1024 * 1024;
+        waiting = [NSMutableDictionary dictionary];
+    });
+    NSString *key = [NSString stringWithFormat:@"%@ %d %@", WQGHToken() ?: @"", raw, path];
+    // The cache and the waiting list are only touched on the main queue.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        id have = [kept objectForKey:key];
+        if (have) { done(have, nil); return; }
+        if (waiting[key]) { [waiting[key] addObject:[done copy]]; return; }
+        waiting[key] = [NSMutableArray arrayWithObject:[done copy]];
+        WQGHRequest(method, path, body, raw, ^(id result, NSString *error) {
+            NSArray *callers = waiting[key];
+            [waiting removeObjectForKey:key];
+            if (result) [kept setObject:result forKey:key
+                cost:raw ? [result length] : [result[@"tree"] count] * 512];
+            for (void (^caller)(id, NSString *) in callers) caller(result, error);
+        });
+    });
 }
 
 // Every page of a list, up to 10. path has per_page=100. key names the array
@@ -2054,47 +2088,75 @@ typedef void (^WQApplyMake)(NSString *repo, NSDictionary *existing, WQApplyMade 
 static void WQApplyPrepare(NSString *repo, NSString *branch, WQApplyMake make, void (^done)(NSDictionary *ready, NSString *problem))
 {
     NSString *git = [NSString stringWithFormat:@"/repos/%@/git", repo];
-    WQGHSend(@"GET", [NSString stringWithFormat:@"%@/ref/heads/%@", git, WQGHEscape(branch)], nil, NO, ^(id head, NSString *e1) {
+    // The branch answers with its head commit and that commit's tree at once.
+    WQGHSend(@"GET", [NSString stringWithFormat:@"/repos/%@/branches/%@", repo, WQGHEscape(branch)], nil, NO, ^(id head, NSString *e1) {
         if (e1) { done(nil, e1); return; }
-        NSString *parent = head[@"object"][@"sha"];
-        WQGHSend(@"GET", [NSString stringWithFormat:@"%@/commits/%@", git, parent], nil, NO, ^(id commit, NSString *e2) {
-            if (e2) { done(nil, e2); return; }
-            NSString *base = commit[@"tree"][@"sha"];
-            WQGHSend(@"GET", [NSString stringWithFormat:@"%@/trees/%@?recursive=1", git, base], nil, NO, ^(id tree, NSString *e3) {
-                if (e3) { done(nil, e3); return; }
-                if ([tree[@"truncated"] boolValue]) { done(nil, @"This repository is too large to change here."); return; }
-                NSMutableDictionary *existing = [NSMutableDictionary dictionary];
-                for (NSDictionary *entry in tree[@"tree"])
-                    if (![entry[@"type"] isEqualToString:@"tree"]) existing[entry[@"path"]] = entry;
-                make(repo, existing, ^(NSArray *changes, NSString *problem) {
-                    if (problem || !changes.count) { done(@{@"parent": parent}, problem ?: @"Nothing to change. The branch already has this."); return; }
-                    done(@{@"git": git, @"repo": repo, @"branch": branch, @"parent": parent, @"base": base,
-                        @"changes": changes, @"existing": existing}, nil);
-                });
-            });
+        NSString *parent = head[@"commit"][@"sha"], *base = head[@"commit"][@"commit"][@"tree"][@"sha"];
+        if (!parent || !base) { done(nil, @"Unexpected answer."); return; }
+    WQGHSend(@"GET", [NSString stringWithFormat:@"%@/trees/%@?recursive=1", git, base], nil, NO, ^(id tree, NSString *e3) {
+        if (e3) { done(nil, e3); return; }
+        if ([tree[@"truncated"] boolValue]) { done(nil, @"This repository is too large to change here."); return; }
+        NSMutableDictionary *existing = [NSMutableDictionary dictionary];
+        for (NSDictionary *entry in tree[@"tree"])
+            if (![entry[@"type"] isEqualToString:@"tree"]) existing[entry[@"path"]] = entry;
+        make(repo, existing, ^(NSArray *changes, NSString *problem) {
+            if (problem || !changes.count) { done(@{@"parent": parent}, problem ?: @"Nothing to change. The branch already has this."); return; }
+            done(@{@"git": git, @"repo": repo, @"branch": branch, @"parent": parent, @"base": base,
+                @"changes": changes, @"existing": existing}, nil);
         });
     });
+    });
+}
+
+static void WQPatchFetch(NSEnumerator<NSString *> *queue, void (^one)(void))
+{
+    NSString *path = queue.nextObject;
+    if (!path) return;
+    WQGHSend(@"GET", path, nil, YES, ^(id __unused data, NSString *__unused error) {
+        WQPatchFetch(queue, one);
+        one();
+    });
+}
+
+// Downloads the files a patch needs, 8 at a time, so WQPatchStep finds them
+// cached. A failure is left for WQPatchStep to ask again and report.
+static void WQPatchPrefetch(NSDictionary *job, void (^done)(void))
+{
+    NSMutableOrderedSet<NSString *> *paths = [NSMutableOrderedSet orderedSet];
+    for (NSDictionary *file in job[@"files"]) {
+        NSDictionary *source = file[@"old"] ? job[@"tree"][file[@"old"]] : nil;
+        BOOL needs = file[@"binary"] ? file[@"new"] != nil : [file[@"hunks"] count] > 0;
+        if (needs && source && ![source[@"mode"] isEqual:@"160000"])
+            [paths addObject:[NSString stringWithFormat:@"/repos/%@/git/blobs/%@", job[@"repo"], source[@"sha"]]];
+    }
+    if (!paths.count) { done(); return; }
+    __block NSUInteger left = paths.count;
+    NSEnumerator<NSString *> *queue = paths.objectEnumerator;
+    void (^one)(void) = ^{ if (!--left) done(); };
+    for (NSUInteger i = 0; i < 8; i++) WQPatchFetch(queue, one);
 }
 
 static WQApplyMake WQApplyPatch(NSArray *files)
 {
     return ^(NSString *repo, NSDictionary *existing, WQApplyMade done) {
         NSDictionary *job = @{@"repo": repo, @"files": files, @"tree": existing, @"result": [NSMutableDictionary dictionary]};
-        WQPatchStep(job, 0, ^(NSString *problem) {
-            NSMutableArray *changes = [NSMutableArray array];
-            NSDictionary *result = job[@"result"];
-            for (NSString *path in result) {
-                id made = result[path];
-                if (made == NSNull.null) {
-                    if (existing[path]) [changes addObject:WQGHEntry(path, existing[path], NSNull.null)];
-                    continue;
+        WQPatchPrefetch(job, ^{
+            WQPatchStep(job, 0, ^(NSString *problem) {
+                NSMutableArray *changes = [NSMutableArray array];
+                NSDictionary *result = job[@"result"];
+                for (NSString *path in result) {
+                    id made = result[path];
+                    if (made == NSNull.null) {
+                        if (existing[path]) [changes addObject:WQGHEntry(path, existing[path], NSNull.null)];
+                        continue;
+                    }
+                    NSMutableDictionary *entry = [made mutableCopy];
+                    entry[@"path"] = path;
+                    entry[@"type"] = [entry[@"mode"] isEqual:@"160000"] ? @"commit" : @"blob";
+                    [changes addObject:entry];
                 }
-                NSMutableDictionary *entry = [made mutableCopy];
-                entry[@"path"] = path;
-                entry[@"type"] = [entry[@"mode"] isEqual:@"160000"] ? @"commit" : @"blob";
-                [changes addObject:entry];
-            }
-            done(changes, problem);
+                done(changes, problem);
+            });
         });
     };
 }
