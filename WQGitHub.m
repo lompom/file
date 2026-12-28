@@ -579,6 +579,56 @@ static UIViewController *WQGHShowText(UIViewController *from, NSString *title, N
     return page;
 }
 
+// A ZIP opens as a sheet of the files inside it.
+static void WQGHShowZip(UIViewController *from, NSURL *zip)
+{
+    NSString *out = [NSTemporaryDirectory() stringByAppendingPathComponent:[@"wq-zip-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+    from.navigationItem.prompt = @"Unzipping…";
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *error = nil;
+        NSFileManager *fm = NSFileManager.defaultManager;
+        BOOL ok = [fm createDirectoryAtPath:out withIntermediateDirectories:YES attributes:nil error:NULL]
+            && wq_zip_extract(zip.path, out, wq_archive_posix_io(), 500ULL * 1024 * 1024, nil, nil, NULL, NULL, &error);
+        NSMutableArray *names = [NSMutableArray array];
+        if (ok) for (NSString *name in [fm enumeratorAtPath:out]) {
+            BOOL folder = NO;
+            if ([fm fileExistsAtPath:[out stringByAppendingPathComponent:name] isDirectory:&folder] && !folder) [names addObject:name];
+        }
+        [names sortUsingSelector:@selector(localizedStandardCompare:)];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            from.navigationItem.prompt = nil;
+            if (!ok) { WQGHTell(from, error ?: @"The ZIP could not be unpacked."); return; }
+            WQGitHubList *list = [[WQGitHubList alloc] initWithStyle:UITableViewStyleInsetGrouped];
+            list.title = zip.lastPathComponent;
+            list.loader = ^(WQGHRows done) {
+                NSMutableArray *rows = [NSMutableArray array];
+                for (NSString *name in names) {
+                    NSString *path = [out stringByAppendingPathComponent:name];
+                    unsigned long long size = [[fm attributesOfItemAtPath:path error:NULL] fileSize];
+                    [rows addObject:WQGHRow(name, [NSByteCountFormatter stringFromByteCount:(long long)size
+                        countStyle:NSByteCountFormatterCountStyleFile], ^(UIViewController *page) {
+                        NSURL *file = [NSURL fileURLWithPath:path];
+                        if ([path.pathExtension.lowercaseString isEqualToString:@"zip"]) { WQGHShowZip(page, file); return; }
+                        NSString *text = size <= 2 * 1024 * 1024
+                            ? [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL] : nil;
+                        if (text) WQGHShowText(page, name.lastPathComponent, text);
+                        else WQGHShare(page, file);
+                    })];
+                }
+                [rows addObject:WQGHRow(@"Share the ZIP", zip.lastPathComponent, ^(UIViewController *page) { WQGHShare(page, zip); })];
+                done(rows, nil);
+            };
+            UINavigationController *window = [[UINavigationController alloc] initWithRootViewController:list];
+            __weak UINavigationController *weakWindow = window;
+            list.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose
+                primaryAction:[UIAction actionWithHandler:^(UIAction *__unused a) {
+                    [weakWindow dismissViewControllerAnimated:YES completion:nil];
+                }]];
+            [from presentViewController:window animated:YES completion:nil];
+        });
+    });
+}
+
 static void WQGHChoose(UIViewController *from, NSString *title, NSArray<UIAlertAction *> *actions)
 {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:nil preferredStyle:UIAlertControllerStyleAlert];
@@ -822,9 +872,14 @@ static void WQGHActions(UIViewController *from, NSString *repo, NSString *branch
                                 WQGHSend(@"GET", [one stringByAppendingString:@"/artifacts"], nil, NO, ^(id all, NSString *e) {
                                     NSMutableArray *found = [NSMutableArray array];
                                     for (NSDictionary *a in all[@"artifacts"])
-                                        [found addObject:WQGHRow(a[@"name"], @"Download .zip", ^(UIViewController *page) {
-                                            WQGHFetchShare(page, a[@"archive_download_url"], @"application/vnd.github+json",
-                                                [a[@"name"] stringByAppendingString:@".zip"]);
+                                        [found addObject:WQGHRow(a[@"name"], @"Open .zip", ^(UIViewController *page) {
+                                            page.navigationItem.prompt = @"Downloading…";
+                                            WQGHDownload(a[@"archive_download_url"], @"application/vnd.github+json",
+                                                [a[@"name"] stringByAppendingString:@".zip"], ^(NSURL *file, NSString *failed) {
+                                                page.navigationItem.prompt = nil;
+                                                if (file) WQGHShowZip(page, file);
+                                                else WQGHTell(page, failed);
+                                            });
                                         })];
                                     loaded(found, e);
                                 });
@@ -1386,6 +1441,14 @@ static void WQBranchReview(UIViewController *from, NSString *repo, NSString *sou
         next.branch = self.branch ?: item[@"default_branch"];
         next.path = self.repo ? item[@"path"] : @"";
         [self.navigationController pushViewController:next animated:YES];
+    } else if ([item[@"type"] isEqualToString:@"file"] && [[item[@"name"] pathExtension].lowercaseString isEqualToString:@"zip"]) {
+        self.navigationItem.prompt = @"Downloading…";
+        WQGHSend(@"GET", [NSString stringWithFormat:@"/repos/%@/git/blobs/%@", self.repo, item[@"sha"]], nil, YES, ^(id data, NSString *error) {
+            self.navigationItem.prompt = nil;
+            NSURL *url = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:item[@"name"]]];
+            if (error || ![data writeToURL:url atomically:YES]) WQGHTell(self, error ?: @"Could not save the file.");
+            else WQGHShowZip(self, url);
+        });
     } else if (![item[@"type"] isEqualToString:@"file"] || [item[@"size"] integerValue] > 1000000) {
         WQGHTell(self, @"Only files up to 1 MB open here. Touch and hold to share it.");
     } else {
