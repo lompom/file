@@ -865,6 +865,65 @@ static BOOL WQBuildBad(NSDictionary *item);
 
 static NSString *WQBuildErrorLines(NSString *log);
 
+static NSDictionary *WQGHRunRow(NSString *repo, NSDictionary *run)
+{
+    NSString *api = [NSString stringWithFormat:@"/repos/%@/actions", repo];
+    NSMutableArray *rows = [NSMutableArray array];
+    NSString *one = [NSString stringWithFormat:@"%@/runs/%@", api, run[@"id"]];
+    NSString *state = [run[@"conclusion"] isKindOfClass:NSString.class] ? run[@"conclusion"] : WQGHText(run[@"status"]);
+    void (^post)(UIViewController *, NSString *) = ^(UIViewController *page, NSString *verb) {
+        WQGHSend(@"POST", [NSString stringWithFormat:@"%@/%@", one, verb], nil, NO,
+            ^(id __unused r, NSString *failed) { WQGHTell(page, failed ?: @"Done. Pull to refresh."); });
+    };
+    [rows addObject:WQGHMenuRow(WQGHText(run[@"display_title"]), [NSString stringWithFormat:@"%@ · %@", state, run[@"created_at"]], ^(UIViewController *list) {
+        NSMutableArray *choices = [NSMutableArray array];
+        if (WQBuildBad(run))
+            [choices addObject:WQGHChoice(@"Errors and Copy for Claude", ^{ WQBuildShowErrors(repo, run[@"id"], 0); })];
+        [choices addObjectsFromArray:@[
+            WQGHChoice(@"Artifacts", ^{
+                WQGHPush(list, @"Artifacts", ^(WQGHRows loaded) {
+                    WQGHSend(@"GET", [one stringByAppendingString:@"/artifacts"], nil, NO, ^(id all, NSString *e) {
+                        NSMutableArray *found = [NSMutableArray array];
+                        for (NSDictionary *a in all[@"artifacts"])
+                            [found addObject:WQGHRow(a[@"name"], @"Open .zip", ^(UIViewController *page) {
+                                page.navigationItem.prompt = @"Downloading…";
+                                WQGHDownload(a[@"archive_download_url"], @"application/vnd.github+json",
+                                    [a[@"name"] stringByAppendingString:@".zip"], ^(NSURL *file, NSString *failed) {
+                                    page.navigationItem.prompt = nil;
+                                    if (file) WQGHShowZip(page, file);
+                                    else WQGHTell(page, failed);
+                                });
+                            })];
+                        loaded(found, e);
+                    });
+                });
+            }),
+            WQGHChoice(@"Jobs and Logs", ^{
+                WQGHPush(list, @"Jobs", ^(WQGHRows loaded) {
+                    WQGHSend(@"GET", [one stringByAppendingString:@"/jobs"], nil, NO, ^(id all, NSString *e) {
+                        NSMutableArray *jobs = [NSMutableArray array];
+                        for (NSDictionary *job in all[@"jobs"])
+                            [jobs addObject:WQGHMenuRow(job[@"name"], WQGHText(job[@"conclusion"]), ^(UIViewController *page) {
+                                NSString *log = [NSString stringWithFormat:@"https://api.github.com%@/jobs/%@/logs", api, job[@"id"]];
+                                WQGHDownload(log, @"application/vnd.github+json", @"job.log", ^(NSURL *file, NSString *failed) {
+                                    NSString *string = file ? [NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:NULL] : nil;
+                                    NSString *errors = string && WQBuildBad(job) ? WQBuildErrorLines(string) : nil;
+                                    if (string.length > 200000) string = [string substringFromIndex:string.length - 200000];
+                                    UIViewController *shown = WQGHShowText(page, @"Log", string ?: failed ?: @"The log could not be read.");
+                                    WQBuildLogButtons(shown, repo, job, errors, file);
+                                });
+                            }, WQBuildJobMenu(repo, job))];
+                        loaded(jobs, e);
+                    });
+                });
+            }),
+            WQGHChoice(@"Run Again", ^{ post(list, @"rerun"); }),
+            WQGHChoice(@"Cancel Run", ^{ post(list, @"cancel"); })]];
+        WQGHChoose(list, state, choices);
+    }, WQBuildRunMenu(repo, run))];
+    return rows.firstObject;
+}
+
 static void WQGHActions(UIViewController *from, NSString *repo, NSString *branch)
 {
     NSString *api = [NSString stringWithFormat:@"/repos/%@/actions", repo];
@@ -889,60 +948,7 @@ static void WQGHActions(UIViewController *from, NSString *repo, NSString *branch
             })];
             [rows addObject:WQGHRow(@"Build Workflow", [WQBuildFile(repo) stringByAppendingString:@" · must pass before a merge"],
                 ^(UIViewController *list) { WQBuildPick(list, repo); })];
-            for (NSDictionary *run in json[@"workflow_runs"]) {
-                NSString *one = [NSString stringWithFormat:@"%@/runs/%@", api, run[@"id"]];
-                NSString *state = [run[@"conclusion"] isKindOfClass:NSString.class] ? run[@"conclusion"] : WQGHText(run[@"status"]);
-                void (^post)(UIViewController *, NSString *) = ^(UIViewController *page, NSString *verb) {
-                    WQGHSend(@"POST", [NSString stringWithFormat:@"%@/%@", one, verb], nil, NO,
-                        ^(id __unused r, NSString *failed) { WQGHTell(page, failed ?: @"Done. Pull to refresh."); });
-                };
-                [rows addObject:WQGHMenuRow(WQGHText(run[@"display_title"]), [NSString stringWithFormat:@"%@ · %@", state, run[@"created_at"]], ^(UIViewController *list) {
-                    NSMutableArray *choices = [NSMutableArray array];
-                    if (WQBuildBad(run))
-                        [choices addObject:WQGHChoice(@"Errors and Copy for Claude", ^{ WQBuildShowErrors(repo, run[@"id"], 0); })];
-                    [choices addObjectsFromArray:@[
-                        WQGHChoice(@"Artifacts", ^{
-                            WQGHPush(list, @"Artifacts", ^(WQGHRows loaded) {
-                                WQGHSend(@"GET", [one stringByAppendingString:@"/artifacts"], nil, NO, ^(id all, NSString *e) {
-                                    NSMutableArray *found = [NSMutableArray array];
-                                    for (NSDictionary *a in all[@"artifacts"])
-                                        [found addObject:WQGHRow(a[@"name"], @"Open .zip", ^(UIViewController *page) {
-                                            page.navigationItem.prompt = @"Downloading…";
-                                            WQGHDownload(a[@"archive_download_url"], @"application/vnd.github+json",
-                                                [a[@"name"] stringByAppendingString:@".zip"], ^(NSURL *file, NSString *failed) {
-                                                page.navigationItem.prompt = nil;
-                                                if (file) WQGHShowZip(page, file);
-                                                else WQGHTell(page, failed);
-                                            });
-                                        })];
-                                    loaded(found, e);
-                                });
-                            });
-                        }),
-                        WQGHChoice(@"Jobs and Logs", ^{
-                            WQGHPush(list, @"Jobs", ^(WQGHRows loaded) {
-                                WQGHSend(@"GET", [one stringByAppendingString:@"/jobs"], nil, NO, ^(id all, NSString *e) {
-                                    NSMutableArray *jobs = [NSMutableArray array];
-                                    for (NSDictionary *job in all[@"jobs"])
-                                        [jobs addObject:WQGHMenuRow(job[@"name"], WQGHText(job[@"conclusion"]), ^(UIViewController *page) {
-                                            NSString *log = [NSString stringWithFormat:@"https://api.github.com%@/jobs/%@/logs", api, job[@"id"]];
-                                            WQGHDownload(log, @"application/vnd.github+json", @"job.log", ^(NSURL *file, NSString *failed) {
-                                                NSString *string = file ? [NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:NULL] : nil;
-                                                NSString *errors = string && WQBuildBad(job) ? WQBuildErrorLines(string) : nil;
-                                                if (string.length > 200000) string = [string substringFromIndex:string.length - 200000];
-                                                UIViewController *shown = WQGHShowText(page, @"Log", string ?: failed ?: @"The log could not be read.");
-                                                WQBuildLogButtons(shown, repo, job, errors, file);
-                                            });
-                                        }, WQBuildJobMenu(repo, job))];
-                                    loaded(jobs, e);
-                                });
-                            });
-                        }),
-                        WQGHChoice(@"Run Again", ^{ post(list, @"rerun"); }),
-                        WQGHChoice(@"Cancel Run", ^{ post(list, @"cancel"); })]];
-                    WQGHChoose(list, state, choices);
-                }, WQBuildRunMenu(repo, run))];
-            }
+            for (NSDictionary *run in json[@"workflow_runs"]) [rows addObject:WQGHRunRow(repo, run)];
             done(rows, error);
         });
     });
@@ -4111,4 +4117,71 @@ UIViewController *wq_terminal_controller(void)
         window.sheetPresentationController.detents = @[UISheetPresentationControllerDetent.mediumDetent,
             UISheetPresentationControllerDetent.largeDetent];
     return window;
+}
+
+// The newest runs of the repositories left in the queue, one after another.
+static void WQBuildsFetch(NSEnumerator *queue, NSMutableArray *found, void (^one)(NSString *error))
+{
+    NSDictionary *repo = queue.nextObject;
+    if (!repo) return;
+    NSString *name = repo[@"full_name"];
+    WQGHSend(@"GET", [NSString stringWithFormat:@"/repos/%@/actions/runs?per_page=10", name], nil, NO, ^(id json, NSString *error) {
+        for (NSDictionary *run in json[@"workflow_runs"]) [found addObject:@[name, run]];
+        WQBuildsFetch(queue, found, one);
+        one(error);
+    });
+}
+
+void wq_builds_show(UIViewController *from)
+{
+    WQGHPush(from, @"Builds", ^(WQGHRows done) {
+        WQGHSend(@"GET", @"/user/repos?per_page=100&sort=pushed", nil, NO, ^(id repos, NSString *error) {
+            if (error || ![repos isKindOfClass:NSArray.class] || ![repos count]) { done(@[], error); return; }
+            NSMutableArray *found = [NSMutableArray array];
+            __block NSUInteger left = [repos count];
+            __block NSString *failed = nil;
+            void (^one)(NSString *) = ^(NSString *problem) {
+                if (problem) failed = problem;
+                if (--left) return;
+                [found sortUsingComparator:^NSComparisonResult(NSArray *x, NSArray *y) {
+                    return [WQGHText(y[1][@"created_at"]) compare:WQGHText(x[1][@"created_at"])];
+                }];
+                NSMutableArray *rows = [NSMutableArray array];
+                for (NSArray *pair in [found subarrayWithRange:NSMakeRange(0, MIN(found.count, (NSUInteger)10))]) {
+                    NSMutableDictionary *row = [WQGHRunRow(pair[0], pair[1]) mutableCopy];
+                    NSString *end = WQGHText(pair[1][@"conclusion"]);
+                    NSString *mark = !end.length ? @"🟡" : [end isEqualToString:@"success"] ? @"✅"
+                        : WQBuildBad(pair[1]) ? @"❌" : @"⚪";
+                    row[@"title"] = [NSString stringWithFormat:@"%@ %@", mark, row[@"title"]];
+                    row[@"detail"] = [NSString stringWithFormat:@"%@ · %@", pair[0], row[@"detail"]];
+                    [rows addObject:row];
+                }
+                // A repository that could not be read is only reported when nothing came.
+                done(rows, rows.count ? nil : failed);
+            };
+            NSEnumerator *queue = [repos objectEnumerator];
+            for (NSUInteger i = 0; i < 8; i++) WQBuildsFetch(queue, found, one);
+        });
+    });
+}
+
+// A repository screen as a window keeps it, and back.
+NSDictionary *wq_github_entry(UIViewController *vc)
+{
+    if (![vc isKindOfClass:WQGitHubController.class]) return nil;
+    WQGitHubController *page = (WQGitHubController *)vc;
+    NSMutableDictionary *entry = [@{@"screen": @"github"} mutableCopy];
+    entry[@"repo"] = page.repo;
+    entry[@"path"] = page.path;
+    entry[@"branch"] = page.branch;
+    return entry;
+}
+
+UIViewController *wq_github_screen(NSDictionary *entry)
+{
+    WQGitHubController *page = (WQGitHubController *)wq_github_controller();
+    page.repo = entry[@"repo"];
+    page.path = entry[@"path"];
+    page.branch = entry[@"branch"];
+    return page;
 }

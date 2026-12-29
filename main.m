@@ -110,10 +110,15 @@ static NSString *const kWQShowItemCountsPref = @"WQShowItemCounts";
 // on for those who had it before. Check for Updates: on by default.
 static NSString *const kWQReopenOffPref = @"WQReopenLastFolderOff";
 static NSString *const kWQLastFolderPref = @"WQLastFolder";
-// Settings → Restore Windows (off by default): every window comes back at
+// Settings → Restore Windows (on by default): every window comes back at
 // launch. Off, launch keeps only the window in front, and only with Reopen
 // Last Folder on.
 static NSString *const kWQRestoreWindowsPref = @"WQRestoreWindows";
+static BOOL wq_restore_windows(void)
+{
+    NSNumber *set = [NSUserDefaults.standardUserDefaults objectForKey:kWQRestoreWindowsPref];
+    return set ? set.boolValue : YES;
+}
 static NSString *const kWQUpdateCheckOffPref = @"WQUpdateCheckOff";
 static NSString *const kWQUpdateCheckedPref = @"WQUpdateCheckedAt";
 static BOOL wq_show_item_counts(void)
@@ -7505,42 +7510,13 @@ static UIMenu *wq_recent_menu(NSDictionary *entry)
 // Clock button for the start screens: a dropdown with the recent folders and
 // files (rebuilt each time it opens), Show All and Clear Recent. Keeps the
 // start screen's height fixed however long the list gets.
-static UIBarButtonItem *wq_recent_bar_button(UIViewController *host)
+static UIBarButtonItem *wq_builds_bar_button(UIViewController *host)
 {
     __weak UIViewController *weakHost = host;
-    UIDeferredMenuElement *items = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
-        NSArray<NSDictionary *> *recents = wq_recents();
-        if (!recents.count) {
-            UIAction *none = [UIAction actionWithTitle:WQLocalized(@"Folders and files you open show up here.") image:nil identifier:nil
-                                               handler:^(UIAction *__unused a) {}];
-            none.attributes = UIMenuElementAttributesDisabled;
-            completion(@[none]);
-            return;
-        }
-        NSMutableArray<UIMenuElement *> *list = [NSMutableArray new];
-        for (NSDictionary *entry in recents) {
-            BOOL directory = [entry[@"dir"] boolValue];
-            UIAction *open = [UIAction actionWithTitle:WQVerbatim(entry[@"title"]) image:[UIImage systemImageNamed:directory ? @"folder" : @"doc"]
-                                            identifier:nil handler:^(UIAction *__unused a) {
-                UIViewController *current = weakHost;
-                if (current) wq_open_recent(current, entry);
-            }];
-            open.subtitle = WQVerbatim(wq_recent_subtitle(entry));
-            [list addObject:open];
-        }
-        UIAction *all = [UIAction actionWithTitle:WQLocalized(@"Show All") image:[UIImage systemImageNamed:@"list.bullet"] identifier:nil
-                                          handler:^(UIAction *__unused a) {
-            [weakHost.navigationController pushViewController:[WQRecentsViewController new] animated:YES];
-        }];
-        UIAction *clear = [UIAction actionWithTitle:WQLocalized(@"Clear Recent") image:[UIImage systemImageNamed:@"clock.badge.xmark"] identifier:nil
-                                            handler:^(UIAction *__unused a) { wq_save_recents(@[]); }];
-        clear.attributes = UIMenuElementAttributesDestructive;
-        [list addObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[all, clear]]];
-        completion(list);
-    }];
-    UIBarButtonItem *button = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"clock.arrow.circlepath"]
-                                                                menu:[UIMenu menuWithTitle:WQLocalized(@"Recent") children:@[items]]];
-    button.accessibilityLabel = WQLocalized(@"Recent");
+    UIBarButtonItem *button = [[UIBarButtonItem alloc] initWithPrimaryAction:
+        [UIAction actionWithTitle:@"" image:[UIImage systemImageNamed:@"hammer.circle"] identifier:nil
+                          handler:^(UIAction *__unused a) { if (weakHost) wq_builds_show(weakHost); }]];
+    button.accessibilityLabel = @"Builds";
     return button;
 }
 
@@ -9061,7 +9037,7 @@ static void wq_present_go_to_path(UIViewController *host, void (^openFolder)(NSS
                                                                target:self
                                                                action:@selector(openTerminal)];
     terminal.accessibilityLabel = WQLocalizedNullable(@"Terminal");
-    self.navigationItem.rightBarButtonItems = @[gear, wq_recent_bar_button(self), terminal];
+    self.navigationItem.rightBarButtonItems = @[gear, wq_builds_bar_button(self), terminal];
 
     [self buildInterface];
     [self rebuildLocations];
@@ -10562,7 +10538,7 @@ static void wq_setup_hotdog_carrier(UIViewController *host, UIView *source, void
         c.text = WQLocalizedNullable(@"Restore Windows");
         c.image = [UIImage systemImageNamed:@"square.on.square"];
         UISwitch *toggle = [UISwitch new];
-        toggle.on = [defaults boolForKey:kWQRestoreWindowsPref];
+        toggle.on = wq_restore_windows();
         [toggle addAction:[UIAction actionWithHandler:^(UIAction *action) {
             [defaults setBool:((UISwitch *)action.sender).isOn forKey:kWQRestoreWindowsPref];
         }] forControlEvents:UIControlEventValueChanged];
@@ -10874,7 +10850,7 @@ static NSDictionary *wq_window_entry(UIViewController *vc)
     if ([vc isKindOfClass:WQAppsViewController.class]) return @{ @"screen": @"apps" };
     if ([vc isKindOfClass:WQCacheCleanerViewController.class]) return @{ @"screen": @"clean" };
     if ([vc isKindOfClass:WQPrismVaultViewController.class]) return @{ @"screen": @"backups" };
-    return nil;   // Log, Settings lists, search and the like are not kept
+    return wq_github_entry(vc);   // Log, Settings lists, search and the like are not kept
 }
 
 static UIViewController *wq_window_tab_root(NSUInteger tab)
@@ -10911,6 +10887,7 @@ static UIViewController *wq_window_screen(NSDictionary *entry)
     if ([screen isEqualToString:@"apps"]) return [WQAppsViewController new];
     if ([screen isEqualToString:@"clean"]) return [WQCacheCleanerViewController new];
     if ([screen isEqualToString:@"backups"]) return [WQPrismVaultViewController new];
+    if ([screen isEqualToString:@"github"]) return wq_github_screen(entry);
     if (screen) return nil;
     WQDirViewController *dir = [[WQDirViewController alloc] initWithPath:entry[@"path"]
                                                                    title:entry[@"titleKey"] ? WQLocalized(entry[@"titleKey"]) : entry[@"title"]];
@@ -10923,6 +10900,7 @@ static NSString *wq_window_entry_title(NSDictionary *entry)
 {
     NSString *screen = entry[@"screen"];
     if (!entry) return WQLocalized(@"Home");
+    if ([screen isEqualToString:@"github"]) return entry[@"path"] ? [entry[@"path"] lastPathComponent] : entry[@"repo"] ?: @"My Repos";
     if (!screen) return entry[@"titleKey"] ? WQLocalized(entry[@"titleKey"]) : entry[@"title"];
     return WQLocalized([screen isEqualToString:@"apps"] ? @"Apps" : [screen isEqualToString:@"clean"] ? @"Cache Cleaner" : @"Backups");
 }
@@ -11259,7 +11237,7 @@ static BOOL gWQWindowsTestingLaunch;   // the simulator fixture: a launch withou
         // A design switch keeps every window. At launch: all of them with
         // Restore Windows; otherwise the one in front with Reopen Last
         // Folder, or a single new one.
-        BOOL all = wq_startup_checked || [defaults boolForKey:kWQRestoreWindowsPref];
+        BOOL all = wq_startup_checked || wq_restore_windows();
         BOOL reopen = all || ![defaults boolForKey:kWQReopenOffPref];
         id saved = [defaults objectForKey:WQWindowsDefaultsKey];
         _list = [[WQWindowList alloc] initWithSaved:reopen ? saved : nil];
@@ -11480,6 +11458,10 @@ static BOOL gWQWindowsTestingLaunch;   // the simulator fixture: a launch withou
 - (void)snapshotCurrent
 {
     WQWindowRecord *window = _list.currentWindow;
+    if (!_restorePending && [self isShown:window.identifier]) {
+        [self recordShown:window];
+        [self save];
+    }
     UITabBarController *tabs = _tabs;
     UIViewController *shown = tabs.selectedViewController;
     if (![self isShown:window.identifier] || !shown.view.window) return;
@@ -11851,7 +11833,7 @@ UITabBarController *wq_windows_testing_tabs(BOOL atLaunch)
 {
     [super viewDidLoad];
     self.navigationController.navigationBar.prefersLargeTitles = YES;
-    self.navigationItem.leftBarButtonItem = wq_recent_bar_button(self);
+    self.navigationItem.leftBarButtonItem = wq_builds_bar_button(self);
     self.tableView.tableFooterView = [self authorFooter];
     dispatch_async(wq_io(), ^{
         NSString *recovery = wq_recover_interrupted_restore();

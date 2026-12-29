@@ -73,6 +73,12 @@ NSDictionary *WQWindowFolderEntry(id entry)
     if (![entry isKindOfClass:NSDictionary.class]) return nil;
     // A tool opened in the window: Apps, Clean or Backups.
     id screen = entry[@"screen"];
+    if ([screen isEqual:@"github"]) {
+        NSMutableDictionary *kept = [@{ @"screen": @"github" } mutableCopy];
+        for (NSString *key in @[@"repo", @"path", @"branch"])
+            if ([entry[key] isKindOfClass:NSString.class]) kept[key] = entry[key];
+        return kept;
+    }
     if (screen) return [@[@"apps", @"clean", @"backups"] containsObject:screen] ? @{ @"screen": screen } : nil;
     NSString *path = entry[@"path"];
     if (![path isKindOfClass:NSString.class] || ![path hasPrefix:@"/"]) return nil;
