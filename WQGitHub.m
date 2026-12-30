@@ -876,6 +876,130 @@ static BOOL WQBuildBad(NSDictionary *item);
 
 static NSString *WQBuildErrorLines(NSString *log);
 
+static NSArray<NSURL *> *WQArtifactFiles(NSString *folder)
+{
+    NSMutableArray *files = [NSMutableArray array];
+    NSDirectoryEnumerator *walk = [NSFileManager.defaultManager enumeratorAtPath:folder];
+    for (NSString *name in walk)
+        if ([walk.fileAttributes.fileType isEqualToString:NSFileTypeRegular])
+            [files addObject:[NSURL fileURLWithPath:[folder stringByAppendingPathComponent:name]]];
+    return files;
+}
+
+// An artifact's files, downloaded and unpacked once and kept in tmp. Asking
+// again while it is on its way joins the same download.
+static void WQArtifactGet(NSDictionary *artifact, void (^done)(NSArray<NSURL *> *files, NSString *problem))
+{
+    static NSMutableDictionary<NSString *, NSMutableArray *> *waiting;
+    if (!waiting) waiting = [NSMutableDictionary dictionary];
+    NSString *key = [NSString stringWithFormat:@"wq-art-%@", artifact[@"id"]];
+    NSString *out = [NSTemporaryDirectory() stringByAppendingPathComponent:key];
+    NSArray *have = WQArtifactFiles(out);
+    if (have.count) { done(have, nil); return; }
+    if (waiting[key]) { [waiting[key] addObject:[done copy]]; return; }
+    waiting[key] = [NSMutableArray arrayWithObject:[done copy]];
+    void (^finish)(NSString *) = ^(NSString *problem) {
+        NSArray *callers = waiting[key];
+        [waiting removeObjectForKey:key];
+        NSArray *files = WQArtifactFiles(out);
+        for (void (^caller)(NSArray *, NSString *) in callers)
+            caller(files, files.count ? nil : problem ?: @"The artifact is empty.");
+    };
+    WQGHDownload(artifact[@"archive_download_url"], @"application/vnd.github+json",
+        [key stringByAppendingString:@".zip"], ^(NSURL *zip, NSString *failed) {
+        if (!zip) { finish(failed); return; }
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSFileManager *fm = NSFileManager.defaultManager;
+            // Unpacked aside and then renamed, so a half-done one is never used.
+            NSString *part = [out stringByAppendingString:@".part"], *error = nil;
+            [fm removeItemAtPath:part error:NULL];
+            if ([fm createDirectoryAtPath:part withIntermediateDirectories:YES attributes:nil error:NULL]
+                && wq_zip_extract(zip.path, part, wq_archive_posix_io(), 500ULL * 1024 * 1024, nil, nil, NULL, NULL, &error)) {
+                [fm removeItemAtPath:out error:NULL];
+                [fm moveItemAtPath:part toPath:out error:NULL];
+            } else {
+                [fm removeItemAtPath:part error:NULL];
+            }
+            [fm removeItemAtURL:zip error:NULL];
+            dispatch_async(dispatch_get_main_queue(), ^{ finish(error); });
+        });
+    });
+}
+
+// The share sheet with the IPA, or with every file when there is none.
+static void WQArtifactShare(UIViewController *from, NSDictionary *artifact)
+{
+    from.navigationItem.prompt = @"Getting the file…";
+    WQArtifactGet(artifact, ^(NSArray<NSURL *> *files, NSString *problem) {
+        from.navigationItem.prompt = nil;
+        UIViewController *top = from.view.window ? from : from.navigationController.topViewController;
+        if (!top.view.window) return;   // the screen was closed meanwhile
+        while (top.presentedViewController) top = top.presentedViewController;
+        if (!files.count) { WQGHTell(top, problem); return; }
+        NSArray *apps = [files filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSURL *file, NSDictionary *__unused b) {
+            return [file.pathExtension.lowercaseString isEqualToString:@"ipa"];
+        }]];
+        UIActivityViewController *sheet = [[UIActivityViewController alloc]
+            initWithActivityItems:apps.count ? apps : files applicationActivities:nil];
+        sheet.popoverPresentationController.sourceView = top.view;
+        sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(top.view.bounds), CGRectGetMidY(top.view.bounds), 1, 1);
+        [top presentViewController:sheet animated:YES completion:nil];
+    });
+}
+
+// The artifact lists fetched ahead, by run address.
+static NSMutableDictionary<NSString *, NSArray *> *WQArtifactLists(void)
+{
+    static NSMutableDictionary *lists;
+    if (!lists) lists = [NSMutableDictionary dictionary];
+    return lists;
+}
+
+static void WQArtifactsList(NSString *run, void (^done)(NSArray *found, NSString *problem))
+{
+    WQGHSend(@"GET", [run stringByAppendingString:@"/artifacts"], nil, NO, ^(id all, NSString *error) {
+        NSMutableArray *found = [NSMutableArray array];
+        if ([all isKindOfClass:NSDictionary.class])
+            for (NSDictionary *a in all[@"artifacts"])
+                if (![a[@"expired"] boolValue]) [found addObject:a];
+        done(found, error);
+    });
+}
+
+// For a successful run: gets the list, and the file too if there is just one
+// of up to 100 MB.
+static void WQArtifactsPrefetch(NSString *run, BOOL succeeded)
+{
+    [WQArtifactLists() removeObjectForKey:run];   // a re-run has new ones
+    if (!succeeded) return;
+    WQArtifactsList(run, ^(NSArray *found, NSString *__unused problem) {
+        if (!found.count) return;
+        WQArtifactLists()[run] = found;
+        if (found.count == 1 && [found[0][@"size_in_bytes"] unsignedLongLongValue] <= 100ULL * 1024 * 1024)
+            WQArtifactGet(found[0], ^(NSArray *__unused files, NSString *__unused error) {});
+    });
+}
+
+// One artifact goes straight to the share sheet; several are listed first.
+static void WQArtifactsOpen(UIViewController *from, NSString *run)
+{
+    void (^open)(NSArray *, NSString *) = ^(NSArray *found, NSString *problem) {
+        from.navigationItem.prompt = nil;
+        if (found.count == 1) { WQArtifactShare(from, found[0]); return; }
+        if (!found.count) { WQGHTell(from, problem ?: @"This run has no artifacts."); return; }
+        WQGHPush(from, @"Artifacts", ^(WQGHRows loaded) {
+            NSMutableArray *rows = [NSMutableArray array];
+            for (NSDictionary *a in found)
+                [rows addObject:WQGHRow(a[@"name"], @"Share the file inside", ^(UIViewController *page) { WQArtifactShare(page, a); })];
+            loaded(rows, nil);
+        });
+    };
+    NSArray *ready = WQArtifactLists()[run];
+    if (ready) { open(ready, nil); return; }
+    from.navigationItem.prompt = @"Getting the file…";
+    WQArtifactsList(run, open);
+}
+
 static NSDictionary *WQGHRunRow(NSString *repo, NSDictionary *run)
 {
     NSString *api = [NSString stringWithFormat:@"/repos/%@/actions", repo];
@@ -891,24 +1015,7 @@ static NSDictionary *WQGHRunRow(NSString *repo, NSDictionary *run)
         if (WQBuildBad(run))
             [choices addObject:WQGHChoice(@"Errors and Copy for Claude", ^{ WQBuildShowErrors(repo, run[@"id"], 0); })];
         [choices addObjectsFromArray:@[
-            WQGHChoice(@"Artifacts", ^{
-                WQGHPush(list, @"Artifacts", ^(WQGHRows loaded) {
-                    WQGHSend(@"GET", [one stringByAppendingString:@"/artifacts"], nil, NO, ^(id all, NSString *e) {
-                        NSMutableArray *found = [NSMutableArray array];
-                        for (NSDictionary *a in all[@"artifacts"])
-                            [found addObject:WQGHRow(a[@"name"], @"Open .zip", ^(UIViewController *page) {
-                                page.navigationItem.prompt = @"Downloading…";
-                                WQGHDownload(a[@"archive_download_url"], @"application/vnd.github+json",
-                                    [a[@"name"] stringByAppendingString:@".zip"], ^(NSURL *file, NSString *failed) {
-                                    page.navigationItem.prompt = nil;
-                                    if (file) WQGHShowZip(page, file);
-                                    else WQGHTell(page, failed);
-                                });
-                            })];
-                        loaded(found, e);
-                    });
-                });
-            }),
+            WQGHChoice(@"Artifacts", ^{ WQArtifactsOpen(list, one); }),
             WQGHChoice(@"Jobs and Logs", ^{
                 WQGHPush(list, @"Jobs", ^(WQGHRows loaded) {
                     WQGHSend(@"GET", [one stringByAppendingString:@"/jobs"], nil, NO, ^(id all, NSString *e) {
@@ -931,6 +1038,8 @@ static NSDictionary *WQGHRunRow(NSString *repo, NSDictionary *run)
             WQGHChoice(@"Run Again", ^{ post(list, @"rerun"); }),
             WQGHChoice(@"Cancel Run", ^{ post(list, @"cancel"); })]];
         WQGHChoose(list, state, choices);
+        // Starts while the options are still up, so Artifacts has a head start.
+        WQArtifactsPrefetch(one, [state isEqualToString:@"success"]);
     }, WQBuildRunMenu(repo, run))];
     return rows.firstObject;
 }
