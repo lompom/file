@@ -40,10 +40,20 @@ static NSString *WQGHToken(void)
     return WQGHCachedToken;
 }
 
+// The build runs seen last, so the lists show at once:
+// repository -> {"pushed": its pushed_at then, "runs": [...]}.
+static NSString *WQBuildsCacheFile(void)
+{
+    return [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject
+        stringByAppendingPathComponent:@"wq-builds.json"];
+}
+
 // nil or empty removes the token. A failed save keeps the previous one.
 static BOOL WQGHSetToken(NSString *token)
 {
     WQGHCachedToken = nil;
+    // Another account must not see the previous one's builds.
+    [NSFileManager.defaultManager removeItemAtPath:WQBuildsCacheFile() error:NULL];
     if (!token.length) {
         OSStatus gone = SecItemDelete((__bridge CFDictionaryRef)WQGHKey());
         return gone == errSecSuccess || gone == errSecItemNotFound;
@@ -924,11 +934,28 @@ static NSDictionary *WQGHRunRow(NSString *repo, NSDictionary *run)
     return rows.firstObject;
 }
 
+static NSDictionary *WQBuildsCache(void)
+{
+    NSData *data = [NSData dataWithContentsOfFile:WQBuildsCacheFile()];
+    id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+    return [json isKindOfClass:NSDictionary.class] ? json : @{};
+}
+
+// Only what the rows and their menus read.
+static NSArray *WQBuildsTrim(NSArray *runs)
+{
+    NSMutableArray *kept = [NSMutableArray array];
+    for (NSDictionary *run in runs)
+        [kept addObject:[run dictionaryWithValuesForKeys:@[@"id", @"display_title", @"status", @"conclusion", @"created_at"]]];
+    return kept;
+}
+
 static void WQGHActions(UIViewController *from, NSString *repo, NSString *branch)
 {
     NSString *api = [NSString stringWithFormat:@"/repos/%@/actions", repo];
+    __block BOOL all = NO;
     WQGHPush(from, @"Actions", ^(WQGHRows done) {
-        WQGHPages([api stringByAppendingString:@"/runs?per_page=100"], @"workflow_runs", 1, [NSMutableArray array], ^(id json, NSString *error) {
+        void (^show)(id, NSString *) = ^(id json, NSString *error) {
             NSMutableArray *rows = [NSMutableArray array];
             [rows addObject:WQGHRow(@"Start a Workflow…", @"", ^(UIViewController *list) {
                 WQGHPush(list, @"Workflows", ^(WQGHRows loaded) {
@@ -949,7 +976,19 @@ static void WQGHActions(UIViewController *from, NSString *repo, NSString *branch
             [rows addObject:WQGHRow(@"Build Workflow", [WQBuildFile(repo) stringByAppendingString:@" · must pass before a merge"],
                 ^(UIViewController *list) { WQBuildPick(list, repo); })];
             for (NSDictionary *run in json[@"workflow_runs"]) [rows addObject:WQGHRunRow(repo, run)];
+            if (!all && [json[@"total_count"] integerValue] > 30)
+                [rows addObject:WQGHRow(@"Load All Runs", @"", ^(UIViewController *list) {
+                    all = YES;
+                    [(WQGitHubList *)list load];
+                })];
             done(rows, error);
+        };
+        NSArray *kept = WQBuildsCache()[repo][@"runs"];
+        if (!all && kept.count) show(@{@"workflow_runs": kept}, @"Checking for new runs…");
+        if (all) WQGHPages([api stringByAppendingString:@"/runs?per_page=100"], @"workflow_runs", 1, [NSMutableArray array], show);
+        else WQGHSend(@"GET", [api stringByAppendingString:@"/runs?per_page=30"], nil, NO, ^(id json, NSString *error) {
+            // Offline or refused: the runs seen last stay up.
+            show(error && kept.count ? @{@"workflow_runs": kept} : json, error);
         });
     });
 }
@@ -2216,35 +2255,53 @@ static WQApplyMake WQApplyFiles(NSDictionary<NSString *, NSData *> *files)
     };
 }
 
+static void WQApplyBlobs(NSString *git, NSEnumerator *queue, NSMutableArray *entries, void (^one)(NSString *problem))
+{
+    NSDictionary *change = queue.nextObject;
+    if (!change) return;
+    WQGHSend(@"POST", [git stringByAppendingString:@"/blobs"],
+        @{@"content": [change[@"data"] base64EncodedStringWithOptions:0], @"encoding": @"base64"}, NO, ^(id blob, NSString *error) {
+        if (error) { [queue allObjects]; one(error); return; }   // no more uploads
+        [entries addObject:@{@"path": change[@"path"], @"type": @"blob", @"mode": change[@"mode"], @"sha": blob[@"sha"]}];
+        one(nil);
+        WQApplyBlobs(git, queue, entries, one);
+    });
+}
+
 static void WQApplyUpload(NSString *git, NSArray *changes, NSMutableArray *entries, void (^done)(NSString *problem))
 {
     // Small text files ride along in the one tree request (up to 10 MB in all),
     // because GitHub limits how many uploads it takes per minute.
-    NSUInteger inlined = 0;
-    for (NSDictionary *entry in entries) inlined += [entry[@"content"] length];
-    // A loop, not recursion: thousands of files would overflow the stack.
-    while (entries.count < changes.count) {
-        NSDictionary *change = changes[entries.count];
+    NSUInteger inlined = 0, largest = 0;
+    NSMutableArray *uploads = [NSMutableArray array];
+    for (NSDictionary *change in changes) {
         NSData *data = change[@"data"];
         if (!data) { [entries addObject:change]; continue; }
         NSString *text = data.length <= 1024 * 1024 && inlined + data.length <= 10 * 1024 * 1024
             ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
         // Only if the text turns back into exactly the same bytes.
         if (text && [[text dataUsingEncoding:NSUTF8StringEncoding] isEqualToData:data]) {
-            inlined += text.length;
+            inlined += data.length;
             [entries addObject:@{@"path": change[@"path"], @"type": @"blob", @"mode": change[@"mode"], @"content": text}];
             continue;
         }
-        WQGHSend(@"POST", [git stringByAppendingString:@"/blobs"],
-            @{@"content": [data base64EncodedStringWithOptions:0], @"encoding": @"base64"}, NO, ^(id blob, NSString *error) {
-            if (error) { done(error); return; }
-            [entries addObject:@{@"path": change[@"path"], @"type": @"blob", @"mode": change[@"mode"], @"sha": blob[@"sha"]}];
-            WQApplyUpload(git, changes, entries, done);
-        });
-        return;
+        largest = MAX(largest, data.length);
+        [uploads addObject:change];
     }
-    done(nil);
+    if (!uploads.count) { done(nil); return; }
+    __block NSUInteger left = uploads.count;
+    __block BOOL failed = NO;
+    void (^one)(NSString *) = ^(NSString *problem) {
+        if (failed) return;
+        if (problem) { failed = YES; done(problem); return; }
+        if (!--left) done(nil);
+    };
+    NSEnumerator *queue = uploads.objectEnumerator;
+    // Big files go one at a time, so they are not all held in memory at once.
+    NSUInteger lanes = largest > 10 * 1024 * 1024 ? 1 : 4;
+    for (NSUInteger i = 0; i < lanes; i++) WQApplyBlobs(git, queue, entries, one);
 }
+
 static void WQApplyCommit(NSDictionary *ready, NSString *message, NSString *fresh, void (^done)(NSString *sha, NSString *problem))
 {
     NSString *git = ready[@"git"];
@@ -3452,9 +3509,11 @@ static void WQApplyRoute(UIViewController *from, NSString *patch, NSString *name
     __block BOOL cancelled = NO;
     [wait addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel
         handler:^(UIAlertAction *__unused a) { cancelled = YES; }]];
-    [from presentViewController:wait animated:YES completion:^{
+    [from presentViewController:wait animated:NO completion:^{
         WQApplyFind(files, ^(NSDictionary *hit) {
-            if (!cancelled) [wait dismissViewControllerAnimated:YES completion:^{ apply(hit); }];
+            // A newer shared file may have replaced this one meanwhile.
+            if (!cancelled && !from.view.window.isHidden)
+                [wait dismissViewControllerAnimated:NO completion:^{ apply(hit); }];
         });
     }];
 }
@@ -4120,47 +4179,83 @@ UIViewController *wq_terminal_controller(void)
 }
 
 // The newest runs of the repositories left in the queue, one after another.
-static void WQBuildsFetch(NSEnumerator *queue, NSMutableArray *found, void (^one)(NSString *error))
+// The 10 newest runs of the cached repositories.
+static NSArray *WQBuildsRows(NSDictionary *cache)
+{
+    NSMutableArray *found = [NSMutableArray array];
+    for (NSString *name in cache)
+        for (NSDictionary *run in cache[name][@"runs"]) [found addObject:@[name, run]];
+    [found sortUsingComparator:^NSComparisonResult(NSArray *x, NSArray *y) {
+        return [WQGHText(y[1][@"created_at"]) compare:WQGHText(x[1][@"created_at"])];
+    }];
+    NSMutableArray *rows = [NSMutableArray array];
+    for (NSArray *pair in [found subarrayWithRange:NSMakeRange(0, MIN(found.count, (NSUInteger)10))]) {
+        NSMutableDictionary *row = [WQGHRunRow(pair[0], pair[1]) mutableCopy];
+        NSString *end = WQGHText(pair[1][@"conclusion"]);
+        NSString *mark = !end.length ? @"🟡" : [end isEqualToString:@"success"] ? @"✅"
+            : WQBuildBad(pair[1]) ? @"❌" : @"⚪";
+        row[@"title"] = [NSString stringWithFormat:@"%@ %@", mark, row[@"title"]];
+        row[@"detail"] = [NSString stringWithFormat:@"%@ · %@", pair[0], row[@"detail"]];
+        [rows addObject:row];
+    }
+    return rows;
+}
+
+static void WQBuildsFetch(NSEnumerator *queue, NSMutableDictionary *next, void (^one)(NSString *error))
 {
     NSDictionary *repo = queue.nextObject;
     if (!repo) return;
     NSString *name = repo[@"full_name"];
     WQGHSend(@"GET", [NSString stringWithFormat:@"/repos/%@/actions/runs?per_page=10", name], nil, NO, ^(id json, NSString *error) {
-        for (NSDictionary *run in json[@"workflow_runs"]) [found addObject:@[name, run]];
-        WQBuildsFetch(queue, found, one);
+        // On failure the old entry stays, with its old date, so it is asked again.
+        if (!error && [json isKindOfClass:NSDictionary.class])
+            next[name] = @{@"pushed": WQGHText(repo[@"pushed_at"]), @"runs": WQBuildsTrim(json[@"workflow_runs"])};
+        WQBuildsFetch(queue, next, one);
         one(error);
     });
 }
 
+// Shows the runs seen last at once, then asks only about repositories that were
+// pushed to since, have a run still going, or are among the 3 last pushed (for
+// runs started by hand or on a schedule). Pull to refresh asks about all.
 void wq_builds_show(UIViewController *from)
 {
+    __block BOOL pulled = NO;
     WQGHPush(from, @"Builds", ^(WQGHRows done) {
+        BOOL all = pulled;
+        pulled = YES;
+        NSString *token = WQGHToken();
+        NSDictionary *cache = token ? WQBuildsCache() : @{};
+        if (cache.count) done(WQBuildsRows(cache), @"Checking for new builds…");
         WQGHSend(@"GET", @"/user/repos?per_page=100&sort=pushed", nil, NO, ^(id repos, NSString *error) {
-            if (error || ![repos isKindOfClass:NSArray.class] || ![repos count]) { done(@[], error); return; }
-            NSMutableArray *found = [NSMutableArray array];
-            __block NSUInteger left = [repos count];
+            if (error || ![repos isKindOfClass:NSArray.class]) { done(WQBuildsRows(cache), error); return; }
+            NSMutableDictionary *next = [NSMutableDictionary dictionary];
+            NSMutableArray *ask = [NSMutableArray array];
+            NSUInteger index = 0;
+            for (NSDictionary *repo in repos) {
+                NSDictionary *old = cache[repo[@"full_name"]];
+                BOOL stale = all || index++ < 3 || !old || ![old[@"pushed"] isEqual:WQGHText(repo[@"pushed_at"])];
+                for (NSDictionary *run in old[@"runs"])
+                    if (![run[@"status"] isEqual:@"completed"]) stale = YES;
+                if (old) next[repo[@"full_name"]] = old;
+                if (stale) [ask addObject:repo];
+            }
+            __block NSUInteger left = ask.count;
             __block NSString *failed = nil;
-            void (^one)(NSString *) = ^(NSString *problem) {
-                if (problem) failed = problem;
-                if (--left) return;
-                [found sortUsingComparator:^NSComparisonResult(NSArray *x, NSArray *y) {
-                    return [WQGHText(y[1][@"created_at"]) compare:WQGHText(x[1][@"created_at"])];
-                }];
-                NSMutableArray *rows = [NSMutableArray array];
-                for (NSArray *pair in [found subarrayWithRange:NSMakeRange(0, MIN(found.count, (NSUInteger)10))]) {
-                    NSMutableDictionary *row = [WQGHRunRow(pair[0], pair[1]) mutableCopy];
-                    NSString *end = WQGHText(pair[1][@"conclusion"]);
-                    NSString *mark = !end.length ? @"🟡" : [end isEqualToString:@"success"] ? @"✅"
-                        : WQBuildBad(pair[1]) ? @"❌" : @"⚪";
-                    row[@"title"] = [NSString stringWithFormat:@"%@ %@", mark, row[@"title"]];
-                    row[@"detail"] = [NSString stringWithFormat:@"%@ · %@", pair[0], row[@"detail"]];
-                    [rows addObject:row];
-                }
+            void (^finish)(void) = ^{
+                if (token && [token isEqualToString:WQGHToken()])
+                    [[NSJSONSerialization dataWithJSONObject:next options:0 error:NULL] writeToFile:WQBuildsCacheFile() atomically:YES];
+                NSArray *rows = WQBuildsRows(next);
                 // A repository that could not be read is only reported when nothing came.
                 done(rows, rows.count ? nil : failed);
             };
-            NSEnumerator *queue = [repos objectEnumerator];
-            for (NSUInteger i = 0; i < 8; i++) WQBuildsFetch(queue, found, one);
+            if (!left) { finish(); return; }
+            void (^one)(NSString *) = ^(NSString *problem) {
+                if (problem) failed = problem;
+                if (!--left) finish();
+            };
+            NSEnumerator *queue = ask.objectEnumerator;
+            for (NSUInteger i = 0; i < 8; i++) WQBuildsFetch(queue, next, one);
         });
     });
 }

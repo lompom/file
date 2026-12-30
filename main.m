@@ -12545,8 +12545,61 @@ static UIViewController *wq_top_view_controller(void);
 @end
 
 static BOOL wq_crashed_last_run_take(void);
+static BOOL wq_controller_has_unsaved(UIViewController *vc);
 
-@implementation WQSceneDelegate
+// Holds what a shared file opens, above every screen, sheet, menu and alert of
+// the app, so none of them can stop it from showing. Touches pass through while
+// nothing is presented in it.
+@interface WQIncomingWindow : UIWindow
+@end
+
+@implementation WQIncomingWindow
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event
+{
+    UIView *hit = [super hitTest:point withEvent:event];
+    return hit == self || hit == self.rootViewController.view ? nil : hit;
+}
+
+// Committing or editing: closing it now would lose the work or its result.
+- (BOOL)wq_mustKeep
+{
+    for (UIViewController *page = self.rootViewController.presentedViewController; page; page = page.presentedViewController) {
+        if (!page.view.userInteractionEnabled || wq_controller_has_unsaved(page)) return YES;
+        if ([page isKindOfClass:UINavigationController.class]
+            && !((UINavigationController *)page).topViewController.view.userInteractionEnabled) return YES;
+    }
+    return NO;
+}
+@end
+
+@implementation WQSceneDelegate {
+    NSMutableArray<WQIncomingWindow *> *_incoming;
+}
+
+// A new file replaces the one shown before, unless that one is still busy; then
+// the new one goes on top of it.
+- (UIViewController *)incomingHost
+{
+    if (!_incoming) _incoming = [NSMutableArray array];
+    for (WQIncomingWindow *old in [_incoming copy]) {
+        if (old.wq_mustKeep) continue;
+        [old endEditing:YES];
+        old.hidden = YES;
+        [old.rootViewController dismissViewControllerAnimated:NO completion:nil];
+        [_incoming removeObject:old];
+    }
+    [self.window endEditing:YES];
+    WQIncomingWindow *window = [[WQIncomingWindow alloc] initWithWindowScene:self.window.windowScene];
+    window.windowLevel = UIWindowLevelNormal + 100 + (CGFloat)_incoming.count;
+    window.tintColor = self.window.tintColor;
+    window.overrideUserInterfaceStyle = self.window.overrideUserInterfaceStyle;
+    UIViewController *root = [UIViewController new];
+    root.view.backgroundColor = UIColor.clearColor;
+    window.rootViewController = root;
+    [_incoming addObject:window];
+    [window makeKeyAndVisible];
+    return root;
+}
 
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options
 {
@@ -12590,12 +12643,9 @@ static BOOL wq_crashed_last_run_take(void);
     for (UIOpenURLContext *context in contexts) {
         NSURL *url = context.URL;
         if (!url.isFileURL) continue;
-        // From the share sheet this scene is often not active yet, so
-        // wq_top_view_controller() would be nil: start at this scene's window.
         dispatch_async(dispatch_get_main_queue(), ^{
-            UIViewController *top = self.window.rootViewController;
-            while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) top = top.presentedViewController;
-            wq_github_open_shared(top, url, ^{ wq_install_inspector_url(wq_top_view_controller(), url); });
+            UIViewController *host = [self incomingHost];
+            wq_github_open_shared(host, url, ^{ wq_install_inspector_url(host, url); });
         });
     }
 }
