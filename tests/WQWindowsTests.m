@@ -156,6 +156,22 @@ static void TestTabsPerWindow(void)
     WQCheck(bad.currentWindow.tab == 0 && [bad.currentWindow foldersForTab:1].count == 0 && [bad.currentWindow foldersForTab:2].count == 1);
 }
 
+// iPhone has no tool tabs: a window saved on one keeps its place on Browse.
+static void TestToolTabsFoldIntoBrowse(void)
+{
+    WQWindowList *list = [[WQWindowList alloc] initWithSaved:nil];
+    WQWindowRecord *window = list.currentWindow;
+    window.folders = @[folder(@"/a")];
+    [window setFolders:@[folder(@"/b")] forTab:2];
+    window.tab = 2;
+    [window foldToolTabsIntoBrowse];
+    WQCheck(window.tab == 0 && [window foldersForTab:2].count == 0);
+    WQCheck([window.folders isEqualToArray:(@[folder(@"/a"), @{ @"screen": @"clean" }, folder(@"/b")])]);
+    window.tab = 4;
+    [window foldToolTabsIntoBrowse];
+    WQCheck(window.tab == 4 && window.folders.count == 3);
+}
+
 int main(void)
 {
     @autoreleasepool {
@@ -167,6 +183,7 @@ int main(void)
         TestClosing();
         TestMissingFoldersCutTheStack();
         TestToolScreens();
+        TestToolTabsFoldIntoBrowse();
         TestTabsPerWindow();
         TestTitleKeys();
         if (failures) { fprintf(stderr, "WQWindowsTests: %d failure(s)\n", failures); return 1; }

@@ -39,6 +39,19 @@ static NSString *const kWQWindowTools[] = { nil, @"apps", @"clean", @"backups", 
     if (tab < WQWindowTabCount) _stacks[tab] = [folders copy] ?: @[];
 }
 
+- (void)foldToolTabsIntoBrowse
+{
+    if (_tab >= 1 && _tab <= 3) {
+        NSString *const screens[] = { nil, @"github", @"clean", @"backups" };
+        NSMutableArray *browse = [_stacks[0] mutableCopy];
+        [browse addObject:@{ @"screen": screens[_tab] }];
+        [browse addObjectsFromArray:_stacks[_tab]];
+        _stacks[0] = browse;
+        _tab = 0;
+    }
+    for (NSUInteger i = 1; i <= 3; i++) _stacks[i] = @[];
+}
+
 - (NSDictionary *)frontEntry
 {
     NSDictionary *top = _stacks[_tab].lastObject;

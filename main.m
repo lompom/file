@@ -8973,6 +8973,8 @@ static void wq_present_go_to_path(UIViewController *host, void (^openFolder)(NSS
 
 @end
 
+static BOOL wq_tools_in_browse(void);
+
 @implementation WQPrismHomeViewController {
     NSArray<NSArray<NSString *> *> *_locations;
     UIScrollView *_scroll;
@@ -9376,12 +9378,15 @@ static void wq_present_go_to_path(UIViewController *host, void (^openFolder)(NSS
     grid.spacing = _homeLayout == WQHomeLayoutMinimal ? 0 : 10;
     NSUInteger columns = _homeLayout == WQHomeLayoutFlow && _wideHome && !_tallHome ? 4 : 2;
     UIStackView *row = nil;
-    NSArray<NSArray<NSString *> *> *tools = @[
+    NSMutableArray<NSArray<NSString *> *> *tools = [@[
         @[@"Apps", @"square.grid.3x3.fill", @"sky", @"App Data"],
         @[@"Cache Cleaner", @"sparkles", @"mint", @"Library/Caches"],
         @[@"Go to Path…", @"arrow.right.circle.fill", @"violet", @"Path"],
         @[@"Backups", @"clock.arrow.circlepath", @"amber", @"App Backups"],
-    ];
+    ] mutableCopy];
+    // iPhone has no My Repos tab: it is a tool here.
+    if (wq_tools_in_browse())
+        [tools addObject:@[@"My Repos", @"chevron.left.forwardslash.chevron.right", @"sky", @"GitHub"]];
     for (NSUInteger i = 0; i < tools.count; i++) {
         NSArray *t = tools[i];
         WQPrismCardView *card = [[WQPrismCardView alloc] initWithTitle:WQLocalizedNullable(t[0])
@@ -9925,6 +9930,7 @@ static void wq_present_go_to_path(UIViewController *host, void (^openFolder)(NSS
         case 1: [self openTab:2]; break;
         case 2: [self goToPath]; break;
         case 3: [self openTab:3]; break;
+        case 4: [self.navigationController pushViewController:wq_github_controller() animated:YES]; break;
         default: break;
     }
 }
@@ -9933,7 +9939,7 @@ static void wq_present_go_to_path(UIViewController *host, void (^openFolder)(NSS
 {
     // Each window has its own tabs (#121): the tool's tab of this window.
     // Only Clean has a tab: Apps and Backups open on top of Home.
-    if (self.tabBarController && index == 2) {
+    if (self.tabBarController && index == 2 && !wq_tools_in_browse()) {
         self.tabBarController.selectedIndex = index;
         return;
     }
@@ -10854,6 +10860,11 @@ static NSDictionary *wq_window_entry(UIViewController *vc)
     return wq_github_entry(vc);   // Log, Settings lists, search and the like are not kept
 }
 
+static BOOL wq_tools_in_browse(void)
+{
+    return UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPad;
+}
+
 static UIViewController *wq_window_tab_root(NSUInteger tab)
 {
     switch (tab) {
@@ -11256,6 +11267,8 @@ static BOOL gWQWindowsTestingLaunch;   // the simulator fixture: a launch withou
 #ifdef WQ_SCAN_UI_TESTING
         launch = launch || gWQWindowsTestingLaunch;
 #endif
+        if (wq_tools_in_browse())
+            for (WQWindowRecord *window in _list.windows) [window foldToolTabsIntoBrowse];
         WQWindowRecord *front = _list.currentWindow;
         BOOL screens = front.tab != 0;
         for (NSUInteger tab = 0; tab < WQWindowTabCount; tab++) screens = screens || [front foldersForTab:tab].count > 0;
@@ -11281,6 +11294,26 @@ static BOOL gWQWindowsTestingLaunch;   // the simulator fixture: a launch withou
     NSMutableArray *stacks = [NSMutableArray new];
     for (NSUInteger tab = 0; tab < WQWindowTabCount; tab++) [stacks addObject:[window foldersForTab:tab]];
     return stacks;
+}
+
+// iPhone: only Browse and Recents are in the tab bar, as in Files. A window
+// still holds all its navigation stacks, so saved tab numbers keep their meaning.
+- (NSArray<WQNavigationController *> *)barNavs:(NSArray<WQNavigationController *> *)navs
+{
+    if (!wq_tools_in_browse() || navs.count < WQWindowTabCount) return navs;
+    return @[navs[0], navs[4]];
+}
+
+- (NSUInteger)shownTab
+{
+    NSArray<WQNavigationController *> *navs = _live[_list.currentWindow.identifier];
+    NSUInteger tab = [navs indexOfObjectIdenticalTo:(WQNavigationController *)_tabs.selectedViewController];
+    return tab == NSNotFound ? 0 : tab;
+}
+
+- (void)selectTab:(NSUInteger)tab in:(NSArray<WQNavigationController *> *)navs
+{
+    if (tab < navs.count && [_tabs.viewControllers containsObject:navs[tab]]) _tabs.selectedViewController = navs[tab];
 }
 
 - (NSArray<WQNavigationController *> *)buildWindow:(WQWindowRecord *)window stacks:(NSArray<NSArray<NSDictionary *> *> *)stacks
@@ -11310,10 +11343,15 @@ static BOOL gWQWindowsTestingLaunch;   // the simulator fixture: a launch withou
 - (NSArray<WQNavigationController *> *)firstNavigationControllers
 {
     WQWindowRecord *window = _list.currentWindow;
-    return [self buildWindow:window stacks:_restorePending ? @[] : [self stacksOf:window]];
+    return [self barNavs:[self buildWindow:window stacks:_restorePending ? @[] : [self stacksOf:window]]];
 }
 
-- (NSUInteger)firstTab { return _restorePending ? 0 : _list.currentWindow.tab; }
+- (NSUInteger)firstTab
+{
+    NSUInteger tab = _restorePending ? 0 : _list.currentWindow.tab;
+    if (!wq_tools_in_browse()) return tab;
+    return tab == 4 ? 1 : 0;
+}
 
 - (NSString *)identifierOf:(UINavigationController *)nav tab:(NSUInteger *)tab
 {
@@ -11329,7 +11367,7 @@ static BOOL gWQWindowsTestingLaunch;   // the simulator fixture: a launch withou
 - (BOOL)isShown:(NSString *)identifier
 {
     NSArray<WQNavigationController *> *navs = _live[identifier];
-    return navs && [_tabs.viewControllers isEqualToArray:navs];
+    return navs && [_tabs.viewControllers isEqualToArray:[self barNavs:navs]];
 }
 
 // The window's record as its tabs show it now.
@@ -11338,14 +11376,14 @@ static BOOL gWQWindowsTestingLaunch;   // the simulator fixture: a launch withou
     NSArray<WQNavigationController *> *navs = _live[window.identifier];
     if (!navs) return;
     for (NSUInteger tab = 0; tab < navs.count; tab++) [window setFolders:wq_window_shown(navs[tab]) forTab:tab];
-    if ([self isShown:window.identifier]) window.tab = _tabs.selectedIndex;
+    if ([self isShown:window.identifier]) window.tab = [self shownTab];
 }
 
 - (void)tabSelected
 {
     WQWindowRecord *window = _list.currentWindow;
-    if (![self isShown:window.identifier] || window.tab == _tabs.selectedIndex) return;
-    window.tab = _tabs.selectedIndex;
+    if (![self isShown:window.identifier] || window.tab == [self shownTab]) return;
+    window.tab = [self shownTab];
     [self save];
 }
 
@@ -11405,7 +11443,7 @@ static BOOL gWQWindowsTestingLaunch;   // the simulator fixture: a launch withou
                 }
                 if (stack.count > 1) [navs[tab] setViewControllers:stack animated:tab == 0 && window.tab == 0];
             }
-            if ([strongSelf isShown:window.identifier]) strongSelf.tabs.selectedIndex = window.tab;
+            if ([strongSelf isShown:window.identifier]) [strongSelf selectTab:window.tab in:navs];
             [strongSelf recordShown:window];
             [strongSelf save];
         });
@@ -11486,8 +11524,9 @@ static BOOL gWQWindowsTestingLaunch;   // the simulator fixture: a launch withou
 {
     UITabBarController *tabs = _tabs;
     if (!tabs || ![_list windowWithIdentifier:window.identifier]) return;
-    if (![tabs.viewControllers isEqualToArray:navs]) [tabs setViewControllers:navs animated:NO];
-    tabs.selectedIndex = window.tab;
+    NSArray<WQNavigationController *> *bar = [self barNavs:navs];
+    if (![tabs.viewControllers isEqualToArray:bar]) [tabs setViewControllers:bar animated:NO];
+    [self selectTab:window.tab in:navs];
     [_list selectWindow:window];
     [self trim];
     [self save];

@@ -42,6 +42,7 @@ grep -n '^"KEY" = ' en.lproj/Localizable.strings
 ## Gotchas
 
 - Tab indexes are saved on users' devices: 0 Browse, 1 My Repos, 2 Clean, 3 window switcher, 4 Recents. Add at the end, never reorder without migrating.
+- iPhone shows only tabs 0 and 4 (`barNavs:`); tools are pushed on Browse. Never use `selectedIndex` as a saved tab number.
 - A new UI string needs a key in all 44 `.lproj/Localizable.strings`. `sr` uses Latin script.
 - Some tests match exact source text (`tests/browser_ui_regressions.py`).
 - Linux cannot build the app. Run `python3 tests/test_localization.py` and `python3 tests/browser_ui_regressions.py`; the full build is `.github/workflows/build.yml` (macOS).
@@ -51,7 +52,7 @@ grep -n '^"KEY" = ' en.lproj/Localizable.strings
 One milestone at a time, keep every function, UI only.
 
 - [x] 1. Browse and Recents tabs, iPad sidebar
-- [ ] 1b. iPhone: only Browse and Recents in the tab bar; tools move into a Tools section
+- [x] 1b. iPhone: only Browse and Recents in the tab bar; tools move into a Tools section
 - [ ] 2. List/grid toggle, sort menu, selection toolbar, search
 - [ ] 3. Sidebar sections: Locations, Favorites, Tools
 - [ ] 4. Rows, context menus, Get Info

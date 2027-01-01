@@ -27,6 +27,9 @@ extern const NSUInteger WQWindowTabCount;   // Browse, My Repos, Clean, Backups,
 // A tab's screens above its start screen (Home, Apps, Clean or Backups).
 - (NSArray<NSDictionary *> *)foldersForTab:(NSUInteger)tab;
 - (void)setFolders:(NSArray<NSDictionary *> *)folders forTab:(NSUInteger)tab;
+// For a tab bar with only Browse and Recents: a window saved on a tool's tab
+// opens that tool on top of Browse, and the tool tabs are emptied.
+- (void)foldToolTabsIntoBrowse;
 // What the selected tab shows on top: an entry, a tool's start screen
 // ({screen}) or nil for Home.
 - (nullable NSDictionary *)frontEntry;
