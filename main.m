@@ -7491,6 +7491,16 @@ static UIMenu *wq_recent_menu(NSDictionary *entry)
     [self reload];
 }
 
+- (void)presentViewController:(UIViewController *)controller animated:(BOOL)animated completion:(void (^)(void))completion
+{
+    UIViewController *presenter = wq_presentation_host(self);
+    if (presenter != self && controller != presenter) {
+        [presenter presentViewController:controller animated:animated completion:completion];
+        return;
+    }
+    [super presentViewController:controller animated:animated completion:completion];
+}
+
 - (void)dealloc
 {
     [NSNotificationCenter.defaultCenter removeObserver:self];
@@ -9800,7 +9810,7 @@ static BOOL wq_tools_in_browse(void);
     BOOL rows = _homeLayout == WQHomeLayoutMinimal;
     _favoritesRail.hidden = rows;
     _favoritesList.hidden = !rows;
-    if (_favoritesHeader.superview) [_contentStack setCustomSpacing:rows ? 10 : 16 afterView:_favoritesHeader];
+    [(UIStackView *)_favoritesHeader.superview setCustomSpacing:rows ? 10 : 16 afterView:_favoritesHeader];
     NSArray<NSDictionary *> *favorites = wq_favorites();
     if (!favorites.count) {
         UILabel *empty = [UILabel new];
