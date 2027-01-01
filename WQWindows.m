@@ -1,16 +1,16 @@
 //
 //  WQWindows.m
-//  WQ Files: windows of the four tabs (#121), without UIKit
+//  WQ Files: windows of the tabs (#121), without UIKit
 //
 
 #import "WQWindows.h"
 
 NSString *const WQWindowsDefaultsKey = @"WQWindows";
 const NSUInteger WQWindowLimit = 12;
-const NSUInteger WQWindowTabCount = 4;
+const NSUInteger WQWindowTabCount = 5;
 
 static NSArray<NSDictionary *> *wq_window_folders(id saved);
-static NSString *const kWQWindowTools[] = { nil, @"apps", @"clean", @"backups" };
+static NSString *const kWQWindowTools[] = { nil, @"apps", @"clean", @"backups", nil };   // 0 Browse and 4 Recents have no tool
 
 @implementation WQWindowRecord {
     NSMutableArray<NSArray<NSDictionary *> *> *_stacks;
@@ -42,7 +42,7 @@ static NSString *const kWQWindowTools[] = { nil, @"apps", @"clean", @"backups" }
 - (NSDictionary *)frontEntry
 {
     NSDictionary *top = _stacks[_tab].lastObject;
-    if (top || !_tab) return top;
+    if (top || !kWQWindowTools[_tab]) return top;
     return @{ @"screen": kWQWindowTools[_tab] };
 }
 

@@ -10810,10 +10810,10 @@ static dispatch_queue_t wq_window_cards_queue(void)
 
 static UITabBarItem *wq_home_tab_item(void)
 {
-    return [[UITabBarItem alloc] initWithTitle:WQLocalizedNullable(@"Home") image:[UIImage systemImageNamed:@"house.fill"] tag:0];
+    return [[UITabBarItem alloc] initWithTitle:WQLocalizedNullable(@"Browse") image:[UIImage systemImageNamed:@"folder.fill"] tag:0];
 }
 
-// Each window has all four tabs (#121).
+// Each window has all the tabs (#121). New tabs go last: saved windows store indexes.
 static UITabBarItem *wq_window_tab_item(NSUInteger tab)
 {
     switch (tab) {
@@ -10821,6 +10821,7 @@ static UITabBarItem *wq_window_tab_item(NSUInteger tab)
             image:[UIImage systemImageNamed:@"cat.fill"] ?: [UIImage systemImageNamed:@"chevron.left.forwardslash.chevron.right"] tag:1];
         case 2: return [[UITabBarItem alloc] initWithTitle:WQLocalizedNullable(@"Clean") image:[UIImage systemImageNamed:@"sparkles"] tag:2];
         case 3: return [[UITabBarItem alloc] initWithTitle:WQLocalizedNullable(@"Windows") image:[UIImage systemImageNamed:@"square.on.square"] tag:3];
+        case 4: return [[UITabBarItem alloc] initWithTitle:WQLocalizedNullable(@"Recent") image:[UIImage systemImageNamed:@"clock.fill"] tag:4];
         default: return wq_home_tab_item();
     }
 }
@@ -10859,6 +10860,7 @@ static UIViewController *wq_window_tab_root(NSUInteger tab)
         case 1: return wq_github_controller();
         case 2: return [WQCacheCleanerViewController new];
         case 3: return [WQPrismVaultViewController new];
+        case 4: return [WQRecentsViewController new];
         default: return [WQPrismHomeViewController new];
     }
 }
@@ -11685,7 +11687,11 @@ void wq_open_in_new_window(UIViewController *from, NSString *path, NSString *tit
     [super viewDidLoad];
     _windows = [[WQWindowManager alloc] initWithTabs:self];
     gWQWindows = _windows;
-    // The window in front, with its own four tabs (#121).
+    // The window in front, with its own tabs (#121).
+    // iPad: the tabs as a sidebar, as in Apple's Files.
+    if (@available(iOS 18.0, *)) {
+        if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad) self.mode = UITabBarControllerModeTabSidebar;
+    }
     self.viewControllers = [_windows firstNavigationControllers];
     self.selectedIndex = [_windows firstTab];
     self.delegate = self;

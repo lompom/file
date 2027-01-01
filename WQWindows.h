@@ -1,8 +1,8 @@
 //
 //  WQWindows.h
-//  WQ Files: windows of the four tabs (#121), without UIKit
+//  WQ Files: windows of the tabs (#121), without UIKit
 //
-//  A window is a set of the four tabs: Home, Apps, Clean and Backups. Kept
+//  A window is a set of the tabs: Browse, My Repos, Clean, Backups, Recents. Kept
 //  here: which windows there are, the screens each tab of each one shows
 //  (oldest first), which tab is selected, which window is in front and
 //  which were used last, and how that is saved.
@@ -14,7 +14,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 extern NSString *const WQWindowsDefaultsKey;
 extern const NSUInteger WQWindowLimit;
-extern const NSUInteger WQWindowTabCount;   // Home, Apps, Clean, Backups
+extern const NSUInteger WQWindowTabCount;   // Browse, My Repos, Clean, Backups, Recents
 
 @interface WQWindowRecord : NSObject
 @property (nonatomic, readonly, copy) NSString *identifier;
