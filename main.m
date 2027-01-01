@@ -7454,7 +7454,7 @@ static UIMenu *wq_recent_menu(NSDictionary *entry)
     return [UIMenu menuWithTitle:WQVerbatim(wq_recent_subtitle(entry)) children:items];
 }
 
-@interface WQRecentsViewController : UITableViewController
+@interface WQRecentsViewController : UITableViewController <UISearchResultsUpdating>
 @end
 
 @implementation WQRecentsViewController {
@@ -7463,7 +7463,7 @@ static UIMenu *wq_recent_menu(NSDictionary *entry)
 
 - (instancetype)init
 {
-    if ((self = [super initWithStyle:UITableViewStyleInsetGrouped])) self.title = WQLocalized(@"Recent");
+    if ((self = [super initWithStyle:UITableViewStylePlain])) self.title = WQLocalized(@"Recent");
     return self;
 }
 
@@ -7477,6 +7477,17 @@ static UIMenu *wq_recent_menu(NSDictionary *entry)
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:WQLocalized(@"Clear")
         style:UIBarButtonItemStylePlain target:self action:@selector(clear)];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(reload) name:kWQRecentsChanged object:nil];
+    UISearchController *search = [[UISearchController alloc] initWithSearchResultsController:nil];
+    search.searchResultsUpdater = self;
+    search.obscuresBackgroundDuringPresentation = NO;
+    self.navigationItem.searchController = search;
+    self.navigationItem.hidesSearchBarWhenScrolling = NO;
+    self.definesPresentationContext = YES;
+    [self reload];
+}
+
+- (void)updateSearchResultsForSearchController:(UISearchController *)__unused searchController
+{
     [self reload];
 }
 
@@ -7487,8 +7498,15 @@ static UIMenu *wq_recent_menu(NSDictionary *entry)
 
 - (void)reload
 {
-    _recents = wq_recents();
-    self.navigationItem.rightBarButtonItem.enabled = _recents.count > 0;
+    NSArray<NSDictionary *> *all = wq_recents();
+    NSString *query = self.navigationItem.searchController.searchBar.text;
+    if (query.length) {
+        NSMutableArray<NSDictionary *> *matches = [NSMutableArray new];
+        for (NSDictionary *entry in all)
+            if ([entry[@"title"] localizedStandardContainsString:query]) [matches addObject:entry];
+        _recents = matches;
+    } else _recents = all;
+    self.navigationItem.rightBarButtonItem.enabled = all.count > 0;
     [self.tableView reloadData];
 }
 
@@ -7504,7 +7522,7 @@ static UIMenu *wq_recent_menu(NSDictionary *entry)
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section
 {
-    return _recents.count ? nil : WQLocalized(@"Folders and files you open show up here.");
+    return _recents.count || self.navigationItem.searchController.searchBar.text.length ? nil : WQLocalized(@"Folders and files you open show up here.");
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath
@@ -7578,7 +7596,7 @@ static UIBarButtonItem *wq_builds_bar_button(UIViewController *host)
 
 - (instancetype)init
 {
-    return [super initWithStyle:UITableViewStyleInsetGrouped];
+    return [super initWithStyle:UITableViewStylePlain];
 }
 
 - (void)viewWillAppear:(BOOL)animated

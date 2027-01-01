@@ -45,7 +45,7 @@ grep -n '^"KEY" = ' en.lproj/Localizable.strings
 - iPhone shows only tabs 0 and 4 (`barNavs:`); tools are pushed on Browse. Never use `selectedIndex` as a saved tab number.
 - A new UI string needs a key in all 44 `.lproj/Localizable.strings`. `sr` uses Latin script.
 - Some tests match exact source text (`tests/browser_ui_regressions.py`).
-- Linux cannot build the app. Run `python3 tests/test_localization.py` and `python3 tests/browser_ui_regressions.py`; the full build is `.github/workflows/build.yml` (macOS).
+- Linux cannot build the app. Run `python3 tests/test_localization.py` and `python3 tests/browser_ui_regressions.py`; the full build runs on Codemagic (`codemagic.yaml`) or `.github/workflows/build.yml`.
 
 ## Current work: Apple Files style layout
 
@@ -57,4 +57,4 @@ One milestone at a time, keep every function, UI only.
 - [x] 3a. Browse order: Locations, Favorites, Tools
 - [ ] 3b. iPad sidebar groups (needs the iOS 18 `UITab` API)
 - [x] 4. Rows (date, size, kind), grouped long-press menu; Get Info unchanged
-- [ ] 5. Remaining screens
+- [x] 5. Recents search; plain lists for Recents and Favorites
