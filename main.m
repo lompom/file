@@ -45,6 +45,7 @@
 #import "WQCrash.h"
 #import "WQWindows.h"
 #import <AVKit/AVKit.h>
+#import <QuickLook/QuickLook.h>
 #import <AVFoundation/AVFoundation.h>
 #import <objc/runtime.h>
 #import <sys/mount.h>
@@ -3629,10 +3630,52 @@ static NSString *const kWQSearchSubfoldersPref = @"WQSearchSubfolders";
 // The long-press menu grouped as in Files: Copy and Move, then the item's own
 // actions, then everything else, with Delete alone at the end. Nothing is
 // dropped: a title that isn't listed lands in "everything else".
+// Quick Look, as in Files. It previews a private copy: the preview runs in
+// another process, which may not be able to open the original.
+@interface WQQuickLook : NSObject <QLPreviewControllerDataSource, QLPreviewControllerDelegate>
+@property (nonatomic, copy) NSURL *url;
+@end
+
+@implementation WQQuickLook
+- (NSInteger)numberOfPreviewItemsInPreviewController:(QLPreviewController *)__unused controller { return 1; }
+- (id<QLPreviewItem>)previewController:(QLPreviewController *)__unused controller previewItemAtIndex:(NSInteger)__unused index { return self.url; }
+- (void)previewControllerDidDismiss:(QLPreviewController *)__unused controller
+{
+    [NSFileManager.defaultManager removeItemAtURL:self.url.URLByDeletingLastPathComponent error:nil];
+}
+@end
+
+static void wq_quick_look(UIViewController *host, NSString *path)
+{
+    static char key;
+    __weak UIViewController *weakHost = host;
+    dispatch_async(wq_io(), ^{
+        NSString *work = wq_temp_work_dir(@"wq-look");
+        NSString *copy = [work stringByAppendingPathComponent:path.lastPathComponent];
+        NSError *error = nil;
+        BOOL ok = work && [NSFileManager.defaultManager copyItemAtPath:path toPath:copy error:&error];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIViewController *strongHost = weakHost;
+            if (!strongHost) return;
+            if (!ok) {
+                wq_alert(strongHost, @"Quick Look", error.localizedDescription ?: @"Unknown error");
+                return;
+            }
+            WQQuickLook *source = [WQQuickLook new];
+            source.url = [NSURL fileURLWithPath:copy];
+            QLPreviewController *preview = [QLPreviewController new];
+            preview.dataSource = source;
+            preview.delegate = source;
+            objc_setAssociatedObject(preview, &key, source, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [strongHost presentViewController:preview animated:YES completion:nil];
+        });
+    });
+}
+
 static NSArray<UIMenuElement *> *wq_files_menu_groups(NSArray<UIMenuElement *> *actions)
 {
     NSArray<NSString *> *first = @[WQLocalized(@"Copy to Folder…"), WQLocalized(@"Move…")];
-    NSArray<NSString *> *second = @[WQLocalized(@"Get Info"), WQLocalized(@"Rename"), WQLocalized(@"Compress"),
+    NSArray<NSString *> *second = @[WQLocalized(@"Get Info"), WQLocalized(@"Quick Look"), WQLocalized(@"Rename"), WQLocalized(@"Compress"),
                                     WQLocalized(@"Extract"), WQLocalized(@"Duplicate")];
     NSMutableArray<UIMenuElement *> *top = [NSMutableArray new], *own = [NSMutableArray new],
         *rest = [NSMutableArray new], *last = [NSMutableArray new];
@@ -5842,6 +5885,13 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
                                                                                                 identity:latest.identity]
                                                      animated:YES];
         }]];
+        if (!current.isLink && current.isRegular) {
+            [actions addObject:[UIAction actionWithTitle:WQLocalized(@"Quick Look") image:[UIImage systemImageNamed:@"eye"]
+                                              identifier:nil handler:^(UIAction *__unused a) {
+                WQItem *latest = currentItem();
+                if (latest && weakSelf) wq_quick_look(weakSelf, latest.path);
+            }]];
+        }
         if (!current.isLink && (current.isRegular || current.isDir) && current.identity) {
             [actions addObject:[UIAction actionWithTitle:WQLocalized(@"Copy to Folder…") image:[UIImage systemImageNamed:@"doc.on.doc"]
                                               identifier:nil handler:^(UIAction *__unused a) {
