@@ -4125,7 +4125,7 @@ static NSString *wq_builtin_title_key(NSString *path, NSString *title);
         _pathLabel = [UILabel new];
         _pathLabel.numberOfLines = 2;
         _pathLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
-        _pathLabel.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
+        _pathLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
         _pathLabel.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
         _pathLabel.textAlignment = NSTextAlignmentLeft;   // paths read left to right in every language
         _pathLabel.textColor = UIColor.secondaryLabelColor;
@@ -7964,7 +7964,7 @@ static BOOL gWQTallHome;
     [self addSubview:_symbol];
     _titleLabel.numberOfLines = 0;
     _titleLabel.adjustsFontSizeToFitWidth = NO;
-    _metaLabel.hidden = toolButton;
+    _metaLabel.hidden = toolButton || _layout == WQHomeLayoutMinimal;
     UIStackView *labels = [[UIStackView alloc] initWithArrangedSubviews:@[_titleLabel, _metaLabel]];
     labels.axis = UILayoutConstraintAxisVertical;
     labels.spacing = 3;
@@ -7983,7 +7983,7 @@ static BOOL gWQTallHome;
         [labels.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
         [labels.topAnchor constraintGreaterThanOrEqualToAnchor:self.topAnchor constant:12],
         [self.heightAnchor constraintGreaterThanOrEqualToConstant:flow ? (compact ? (gWQTallHome ? 76 : 52) : (gWQTallHome ? 132 : 86))
-                                                                       : (gWQTallHome ? 88 : 68)],
+                                                                       : 48],
     ]];
     if (_moreButton) {
         [NSLayoutConstraint activateConstraints:@[
@@ -8033,7 +8033,8 @@ static BOOL gWQTallHome;
     UIColor *tone = picked ?: WQPrismTone(_tone)[dark ? 0 : 1];
     _moreButton.tintColor = UIColor.secondaryLabelColor;
     UIColor *iconColor = _waves ? tone : (picked ?: accent);
-    _symbol.tintColor = _moreButton && colored ? iconColor : UIColor.labelColor;
+    _symbol.tintColor = _layout == WQHomeLayoutMinimal ? accent : _moreButton && colored ? iconColor : UIColor.labelColor;
+    if (_layout == WQHomeLayoutMinimal) self.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
     UIColor *edge = [UIColor colorWithWhite:dark ? 1 : 0 alpha:0.14];
     _separator.backgroundColor = edge.CGColor;
     if (_layout != WQHomeLayoutFlow) return;
@@ -8148,12 +8149,14 @@ static BOOL gWQTallHome;
         }
         CGFloat titleSize = compact ? 13 : 15;
         CGFloat metaSize = compact ? 9.5 : 10.5;
+        UIFontWeight titleWeight = _layout == WQHomeLayoutMinimal ? UIFontWeightRegular : UIFontWeightSemibold;
+        if (_layout == WQHomeLayoutMinimal) self.layer.cornerRadius = 0;
         if (_layout != WQHomeLayoutDefault) {
             titleSize = compact && _layout == WQHomeLayoutFlow ? 14 : 16;
             metaSize = _layout == WQHomeLayoutMinimal ? 13 : 12;
         }
         UIFont *titleFont = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleSubheadline]
-            scaledFontForFont:[UIFont systemFontOfSize:titleSize weight:UIFontWeightSemibold]];
+            scaledFontForFont:[UIFont systemFontOfSize:_layout == WQHomeLayoutMinimal ? 17 : titleSize weight:titleWeight]];
         UIFont *metaFont = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleCaption1]
             scaledFontForFont:[UIFont systemFontOfSize:metaSize weight:UIFontWeightRegular]];
 
@@ -9086,7 +9089,7 @@ static BOOL wq_tools_in_browse(void);
 - (instancetype)init
 {
     if ((self = [super initWithNibName:nil bundle:nil])) {
-        self.title = WQLocalizedNullable(@"WQ Files");
+        self.title = WQLocalizedNullable(@"Browse");
     }
     return self;
 }
@@ -9216,9 +9219,13 @@ static BOOL wq_tools_in_browse(void);
     _favoritesRail = [self buildFavoritesRail];
     _favoritesList = [UIStackView new];
     _favoritesList.axis = UILayoutConstraintAxisVertical;
+    _favoritesList.layer.cornerRadius = 10;
+    _favoritesList.clipsToBounds = YES;
     [self placeFavorites];
 
     [self buildSystemSection];
+    [_contentStack removeArrangedSubview:_heroView];
+    [_contentStack addArrangedSubview:_heroView];
     [_contentStack addArrangedSubview:[self buildFooter]];
 
     _contentStack.spacing = 12;
@@ -9435,6 +9442,8 @@ static BOOL wq_tools_in_browse(void);
     _containersStack = [UIStackView new];
     _containersStack.axis = UILayoutConstraintAxisVertical;
     _containersStack.spacing = _homeLayout == WQHomeLayoutMinimal ? 0 : 10;
+    _containersStack.layer.cornerRadius = 10;
+    _containersStack.clipsToBounds = YES;
     UIView *containers = WQPrismSectionHeaderView(WQLocalizedNullable(@"Locations"), nil);
     UIView *tools = WQPrismSectionHeaderView(WQLocalizedNullable(@"Tools"), nil);
     UIStackView *containerSection = [[UIStackView alloc] initWithArrangedSubviews:@[containers, _containersStack]];
@@ -9452,6 +9461,8 @@ static BOOL wq_tools_in_browse(void);
     UIStackView *grid = [[UIStackView alloc] initWithFrame:CGRectZero];
     grid.axis = UILayoutConstraintAxisVertical;
     grid.spacing = _homeLayout == WQHomeLayoutMinimal ? 0 : 10;
+    grid.layer.cornerRadius = 10;
+    grid.clipsToBounds = YES;
     NSUInteger columns = _homeLayout == WQHomeLayoutFlow && _wideHome && !_tallHome ? 4 : 2;
     UIStackView *row = nil;
     NSMutableArray<NSArray<NSString *> *> *tools = [@[

@@ -58,7 +58,7 @@ NSString *wq_app_version_line(void)
     return [NSString stringWithFormat:@"WQ Files %@ (%@)", info[@"CFBundleShortVersionString"] ?: @"?", wq_app_build_tag()];
 }
 
-const CGFloat kWQDeviceStripHeight = 46;
+const CGFloat kWQDeviceStripHeight = 0;
 
 // A small centered strip with the WQ Files version and the device/iOS line,
 // for a table header.
@@ -71,20 +71,7 @@ BOOL wq_tab_bar_covers_prompt(UIViewController *vc)
 
 UIView *wq_device_header(CGFloat width)
 {
-    UIView *box = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, kWQDeviceStripHeight + 16)];
-    UILabel *header = [UILabel new];
-    header.numberOfLines = 2;
-    header.textAlignment = NSTextAlignmentCenter;
-    header.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightMedium];
-    header.textColor = UIColor.secondaryLabelColor;
-    header.backgroundColor = wq_prism_enabled() ? [UIColor clearColor] : UIColor.secondarySystemBackgroundColor;
-    header.adjustsFontSizeToFitWidth = YES;   // keeps both lines on narrow screens
-    header.minimumScaleFactor = 0.8;
-    header.text = [NSString stringWithFormat:@"%@\n%@", wq_app_version_line(), wq_device_line()];
-    header.frame = CGRectMake(0, 0, width, kWQDeviceStripHeight);
-    header.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    [box addSubview:header];  // 16 pt of clear space below the strip
-    return box;
+    return [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, kWQDeviceStripHeight + 16)];
 }
 
 // Private: app icon by bundle id (in UIKit; guarded with respondsToSelector).
@@ -1591,24 +1578,18 @@ UIView *wq_prism_background_view(void)
 void wq_prism_install_background(UIViewController *vc)
 {
     if (!wq_prism_enabled() || !vc.isViewLoaded) return;
-    if ([vc.view viewWithTag:0x57515042]) return;
+    // As in Files: plain lists on the system background, grouped screens on
+    // the grouped one. No gradient.
     if ([vc.view isKindOfClass:UITableView.class]) {
         UITableView *table = (UITableView *)vc.view;
-        table.backgroundColor = [UIColor clearColor];
-        table.backgroundView = wq_prism_background_view();
+        UIView *bg = [UIView new];
+        bg.backgroundColor = table.style == UITableViewStylePlain ? UIColor.systemBackgroundColor
+                                                                   : UIColor.systemGroupedBackgroundColor;
+        table.backgroundColor = UIColor.clearColor;
+        table.backgroundView = bg;
         return;
     }
-    UIView *bg = wq_prism_background_view();
-    bg.tag = 0x57515042;
-    bg.translatesAutoresizingMaskIntoConstraints = NO;
-    [vc.view insertSubview:bg atIndex:0];
-    [NSLayoutConstraint activateConstraints:@[
-        [bg.topAnchor constraintEqualToAnchor:vc.view.topAnchor],
-        [bg.bottomAnchor constraintEqualToAnchor:vc.view.bottomAnchor],
-        [bg.leadingAnchor constraintEqualToAnchor:vc.view.leadingAnchor],
-        [bg.trailingAnchor constraintEqualToAnchor:vc.view.trailingAnchor],
-    ]];
-    vc.view.backgroundColor = [UIColor clearColor];
+    vc.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
 }
 
 
