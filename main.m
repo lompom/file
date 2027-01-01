@@ -3621,6 +3621,31 @@ static NSString *const kWQSearchSubfoldersPref = @"WQSearchSubfolders";
 @end
 
 
+// The long-press menu grouped as in Files: Copy and Move, then the item's own
+// actions, then everything else, with Delete alone at the end. Nothing is
+// dropped: a title that isn't listed lands in "everything else".
+static NSArray<UIMenuElement *> *wq_files_menu_groups(NSArray<UIMenuElement *> *actions)
+{
+    NSArray<NSString *> *first = @[WQLocalized(@"Copy to Folder…"), WQLocalized(@"Move…")];
+    NSArray<NSString *> *second = @[WQLocalized(@"Get Info"), WQLocalized(@"Rename"), WQLocalized(@"Compress"),
+                                    WQLocalized(@"Extract"), WQLocalized(@"Duplicate")];
+    NSMutableArray<UIMenuElement *> *top = [NSMutableArray new], *own = [NSMutableArray new],
+        *rest = [NSMutableArray new], *last = [NSMutableArray new];
+    for (NSString *title in first)
+        for (UIMenuElement *element in actions) if ([element.title isEqualToString:title]) [top addObject:element];
+    for (NSString *title in second)
+        for (UIMenuElement *element in actions) if ([element.title isEqualToString:title]) [own addObject:element];
+    for (UIMenuElement *element in actions) {
+        if ([top containsObject:element] || [own containsObject:element]) continue;
+        BOOL destructive = [element isKindOfClass:UIAction.class] && (((UIAction *)element).attributes & UIMenuElementAttributesDestructive);
+        [(destructive ? last : rest) addObject:element];
+    }
+    NSMutableArray<UIMenuElement *> *groups = [NSMutableArray new];
+    for (NSArray<UIMenuElement *> *group in @[top, own, rest, last])
+        if (group.count) [groups addObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:group]];
+    return groups;
+}
+
 @implementation WQDirViewController {
     NSString *_path;
     NSArray<WQItem *> *_all;     // everything in the folder
@@ -5389,10 +5414,11 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
     c.text = item.label ?: item.name;
     BOOL byCreated = wq_sort_key() == WQSortCreated;
     NSString *date = wq_folder_date_text(byCreated ? item.created : item.modified);
-    // Files: size, kind ("PNG image", #106) and date.
+    // Files: date first, then size and kind ("PNG image", #106).
     NSString *kind = wq_kind_text(item);
-    NSString *detail = item.isDir ? date : WQLocalizedFormat(@"%@ · %@", wq_file_size_text(item),
-                                                            kind ? WQLocalizedFormat(@"%@ · %@", kind, date) : date);
+    NSString *detail = item.isDir ? date : WQLocalizedFormat(@"%@ · %@", date,
+                                                            kind ? WQLocalizedFormat(@"%@ · %@", wq_file_size_text(item), kind)
+                                                                 : wq_file_size_text(item));
     // Empty folders say so (item count or size), rather than "0 items".
     BOOL emptyFolder = item.isDir && item.childCount == 0;
     if (emptyFolder) {
@@ -5782,7 +5808,7 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
             del.attributes = UIMenuElementAttributesDestructive;
             if (wq_deleting_allowed()) [actions addObject:del];
         }
-        return [UIMenu menuWithChildren:actions];
+        return [UIMenu menuWithChildren:wq_files_menu_groups(actions)];
     }];
 }
 

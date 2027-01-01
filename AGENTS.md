@@ -56,5 +56,5 @@ One milestone at a time, keep every function, UI only.
 - [x] 2. One "..." menu with Select; list/grid, sort, selection toolbar and search already existed
 - [x] 3a. Browse order: Locations, Favorites, Tools
 - [ ] 3b. iPad sidebar groups (needs the iOS 18 `UITab` API)
-- [ ] 4. Rows, context menus, Get Info
+- [x] 4. Rows (date, size, kind), grouped long-press menu; Get Info unchanged
 - [ ] 5. Remaining screens
