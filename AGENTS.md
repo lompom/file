@@ -53,7 +53,8 @@ One milestone at a time, keep every function, UI only.
 
 - [x] 1. Browse and Recents tabs, iPad sidebar
 - [x] 1b. iPhone: only Browse and Recents in the tab bar; tools move into a Tools section
-- [ ] 2. List/grid toggle, sort menu, selection toolbar, search
-- [ ] 3. Sidebar sections: Locations, Favorites, Tools
+- [x] 2. One "..." menu with Select; list/grid, sort, selection toolbar and search already existed
+- [x] 3a. Browse order: Locations, Favorites, Tools
+- [ ] 3b. iPad sidebar groups (needs the iOS 18 `UITab` API)
 - [ ] 4. Rows, context menus, Get Info
 - [ ] 5. Remaining screens

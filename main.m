@@ -3994,7 +3994,7 @@ static NSString *wq_builtin_title_key(NSString *path, NSString *title);
         completion(@[sort, show]);
     }]];
     _menuItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis.circle"]
-                                                 menu:[UIMenu menuWithChildren:menuItems]];
+                                                 menu:[UIMenu menuWithChildren:[@[[self selectMenuElement]] arrayByAddingObjectsFromArray:menuItems]]];
     if (_backupStorage) {
         _selectItem = [[UIBarButtonItem alloc] initWithTitle:WQLocalizedNullable(@"Select") style:UIBarButtonItemStylePlain
                                                        target:self action:@selector(enterBackupSelection)];
@@ -4502,9 +4502,30 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
 
 - (void)restoreRightItems
 {
-    if (_backupStorage && _selectItem) self.navigationItem.rightBarButtonItems = @[_selectItem, _menuItem];
-    else if (_fileSelectItem) self.navigationItem.rightBarButtonItems = @[_fileSelectItem, _menuItem];
-    else self.navigationItem.rightBarButtonItems = @[_menuItem];
+    self.navigationItem.rightBarButtonItems = @[_menuItem];
+}
+
+// Select, first in the menu. _selectItem and _fileSelectItem are not on the
+// bar: they hold whether selecting is possible right now.
+- (UIMenuElement *)selectMenuElement
+{
+    __weak typeof(self) weakSelf = self;
+    UIDeferredMenuElement *element = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
+        __typeof__(self) strongSelf = weakSelf;
+        UIBarButtonItem *item = strongSelf ? (strongSelf->_backupStorage ? strongSelf->_selectItem : strongSelf->_fileSelectItem) : nil;
+        if (!item) { completion(@[]); return; }
+        UIAction *select = [UIAction actionWithTitle:WQLocalized(@"Select") image:[UIImage systemImageNamed:@"checkmark.circle"] identifier:nil
+                                             handler:^(UIAction *__unused a) {
+            if (weakSelf.navigationItem.searchController.isActive) weakSelf.navigationItem.searchController.active = NO;
+            __typeof__(self) me = weakSelf;
+            if (!me) return;
+            if (me->_backupStorage) [me enterBackupSelection];
+            else [me enterFileSelection];
+        }];
+        if (!item.enabled) select.attributes = UIMenuElementAttributesDisabled;
+        completion(@[select]);
+    }];
+    return element;
 }
 
 - (BOOL)wq_wantsToolbar
@@ -9338,6 +9359,7 @@ static BOOL wq_tools_in_browse(void);
     if (_homeLayout == wq_home_layout() && (_homeLayout == WQHomeLayoutDefault
             || (_wideHome == self.hasWideHome && _tallHome == self.hasTallHome))) return;
     [self buildHomeSections];
+    [self placeFavorites];   // it may sit between the sections just rebuilt
     [self rebuildContainers];
     [self rebuildSystem];
     [self rebuildFavorites];   // pills or Flow cards
@@ -9359,7 +9381,7 @@ static BOOL wq_tools_in_browse(void);
     _containersStack = [UIStackView new];
     _containersStack.axis = UILayoutConstraintAxisVertical;
     _containersStack.spacing = _homeLayout == WQHomeLayoutMinimal ? 0 : 10;
-    UIView *containers = WQPrismSectionHeaderView(WQLocalizedNullable(@"Containers"), nil);
+    UIView *containers = WQPrismSectionHeaderView(WQLocalizedNullable(@"Locations"), nil);
     UIView *tools = WQPrismSectionHeaderView(WQLocalizedNullable(@"Tools"), nil);
     UIStackView *containerSection = [[UIStackView alloc] initWithArrangedSubviews:@[containers, _containersStack]];
     UIStackView *toolSection = [[UIStackView alloc] initWithArrangedSubviews:@[tools, [self buildToolsRail]]];
@@ -9466,14 +9488,20 @@ static BOOL wq_tools_in_browse(void);
         [view removeFromSuperview];
     }
     BOOL onTop = [NSUserDefaults.standardUserDefaults boolForKey:kWQFavoritesOnTopPref];
+    // As in Files: Locations, Favorites, then Tools. Side by side (wide
+    // Minimal) has no "between", so there they go below both.
+    UIStackView *stack = _contentStack;
     NSUInteger index = [_contentStack.arrangedSubviews indexOfObject:_homeSections];
-    if (index == NSNotFound) index = _contentStack.arrangedSubviews.count;
-    else if (!onTop) index++;   // after Tools, or before Containers
-    [_contentStack insertArrangedSubview:_favoritesHeader atIndex:index];
-    [_contentStack insertArrangedSubview:_favoritesRail atIndex:index + 1];
-    [_contentStack insertArrangedSubview:_favoritesList atIndex:index + 2];
+    if (!onTop && _homeSections.axis == UILayoutConstraintAxisVertical && _homeSections.arrangedSubviews.count) {
+        stack = _homeSections;
+        index = 1;
+    } else if (index == NSNotFound) index = _contentStack.arrangedSubviews.count;
+    else if (!onTop) index++;
+    [stack insertArrangedSubview:_favoritesHeader atIndex:index];
+    [stack insertArrangedSubview:_favoritesRail atIndex:index + 1];
+    [stack insertArrangedSubview:_favoritesList atIndex:index + 2];
     // Minimal's rows sit under their header like Containers'.
-    [_contentStack setCustomSpacing:_homeLayout == WQHomeLayoutMinimal ? 10 : 16 afterView:_favoritesHeader];
+    [stack setCustomSpacing:_homeLayout == WQHomeLayoutMinimal ? 10 : 16 afterView:_favoritesHeader];
 }
 
 - (void)viewDidLayoutSubviews
