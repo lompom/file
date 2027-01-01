@@ -6593,13 +6593,17 @@ static UIBarButtonItem *wq_windows_bar_item(void);
 static BOOL wq_windows_reopen(UIViewController *startScreen);
 
 // The Browse tab: first in the sidebar, last in the iPhone tab bar.
+static void wq_windows_show(void);
+
 static UIViewController *wq_home_nav(UITabBarController *tabs)
 {
     for (UIViewController *vc in tabs.viewControllers) if (vc.tabBarItem.tag == 0) return vc;
     return tabs.viewControllers.firstObject;
 }
 
-@implementation WQNavigationController
+@implementation WQNavigationController {
+    NSMutableArray<UIViewController *> *_forward;
+}
 
 - (void)viewDidLoad
 {
@@ -6618,6 +6622,29 @@ static UIViewController *wq_home_nav(UITabBarController *tabs)
     self.navigationBar.tintColor = wq_theme_accent();
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(themeChanged)
                                                name:WQThemeChangedNotification object:nil];
+}
+
+// Back remembers the screen, so Forward can return to it. Any other push
+// forgets what was ahead.
+- (void)wq_back
+{
+    UIViewController *left = [self popViewControllerAnimated:YES];
+    if (!left) return;
+    if (!_forward) _forward = [NSMutableArray new];
+    [_forward addObject:left];
+}
+
+- (void)wq_forward
+{
+    UIViewController *next = _forward.lastObject;
+    if (next && ![self.viewControllers containsObject:next]) [self pushViewController:next animated:YES];
+}
+
+- (void)pushViewController:(UIViewController *)viewController animated:(BOOL)animated
+{
+    if (viewController == _forward.lastObject) [_forward removeLastObject];
+    else [_forward removeAllObjects];
+    [super pushViewController:viewController animated:animated];
 }
 
 - (void)themeChanged
@@ -6666,6 +6693,27 @@ static UIViewController *wq_home_nav(UITabBarController *tabs)
             left = kept;
             vc.navigationItem.leftBarButtonItems = kept.count ? kept : nil;
         }
+        return;
+    }
+    // Folders only: other screens (editors) keep their own way back.
+    if ([vc isKindOfClass:WQDirViewController.class] && (homeAt != NSNotFound || !left.count)) {
+        UIBarButtonItem *back = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"chevron.backward"]
+                                                                 style:UIBarButtonItemStylePlain target:self action:@selector(wq_back)];
+        back.tag = kHomeTag;
+        back.accessibilityLabel = WQLocalizedNullable(@"Back");
+        __weak typeof(self) weakSelf = self;
+        NSMutableArray<UIMenuElement *> *held = [NSMutableArray arrayWithObject:
+            [UIAction actionWithTitle:WQLocalizedNullable(@"Home") image:[UIImage systemImageNamed:@"house"] identifier:nil
+                              handler:^(UIAction *__unused a) { [weakSelf goHome]; }]];
+        if (windows) [held addObject:[UIAction actionWithTitle:WQLocalizedNullable(@"Windows") image:[UIImage systemImageNamed:@"square.on.square"]
+                                                    identifier:nil handler:^(UIAction *__unused a) { wq_windows_show(); }]];
+        back.menu = [UIMenu menuWithChildren:held];
+        UIBarButtonItem *forward = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"chevron.forward"]
+                                                                    style:UIBarButtonItemStylePlain target:self action:@selector(wq_forward)];
+        forward.enabled = _forward.count > 0;
+        vc.navigationItem.hidesBackButton = YES;
+        vc.navigationItem.leftItemsSupplementBackButton = NO;
+        vc.navigationItem.leftBarButtonItems = @[back, forward];
         return;
     }
     if (homeAt != NSNotFound) return;
@@ -8040,7 +8088,7 @@ static BOOL gWQTallHome;
     BOOL flow = _layout == WQHomeLayoutFlow;
     BOOL toolButton = flow && compact;
     CGFloat iconSize = compact ? 22 : 26;
-    BOOL minimalTool = !flow && compact;
+    BOOL minimalTool = !flow;
     _symbol = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:symbol]];
     _symbol.contentMode = UIViewContentModeScaleAspectFit;
     _symbol.translatesAutoresizingMaskIntoConstraints = NO;
@@ -8055,7 +8103,7 @@ static BOOL gWQTallHome;
     labels.translatesAutoresizingMaskIntoConstraints = NO;
     [self addSubview:labels];
     CGFloat inset = flow ? (compact ? 12 : 18) : 10;
-    CGFloat trailing = compact ? (minimalTool ? 32 : 12) : 48;
+    CGFloat trailing = minimalTool ? 32 : compact ? 12 : 48;
     [NSLayoutConstraint activateConstraints:@[
         [_symbol.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:inset],
         [_symbol.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
@@ -8076,6 +8124,10 @@ static BOOL gWQTallHome;
             flow ? [_moreButton.topAnchor constraintEqualToAnchor:self.topAnchor]
                  : [_moreButton.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
         ]];
+    }
+    if (!flow && _moreButton) {
+        _moreButton.hidden = YES;
+        self.contextMenuInteractionEnabled = YES;
     }
     if (flow) {
         self.layer.cornerRadius = compact ? 14 : 18;
@@ -8322,6 +8374,14 @@ static BOOL gWQTallHome;
         self.accessibilityLabel = meta.length ? [NSString stringWithFormat:@"%@, %@", title, meta] : title;
     }
     return self;
+}
+
+- (UIContextMenuConfiguration *)contextMenuInteraction:(UIContextMenuInteraction *)__unused interaction configurationForMenuAtLocation:(CGPoint)__unused location
+{
+    UIMenu *menu = _moreButton.menu;
+    if (!menu) return nil;
+    return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil
+                                                    actionProvider:^UIMenu *(NSArray<UIMenuElement *> *__unused suggested) { return menu; }];
 }
 
 - (void)setHighlighted:(BOOL)highlighted
@@ -9135,6 +9195,7 @@ static void wq_present_go_to_path(UIViewController *host, void (^openFolder)(NSS
 @end
 
 static BOOL wq_tools_in_browse(void);
+static void wq_windows_show(void);
 
 @implementation WQPrismHomeViewController {
     NSArray<NSArray<NSString *> *> *_locations;
@@ -9197,8 +9258,17 @@ static BOOL wq_tools_in_browse(void);
                           handler:^(UIAction *__unused a) { if (weakHome) wq_builds_show(weakHome); }],
         [UIAction actionWithTitle:WQLocalizedNullable(@"Settings") image:[UIImage systemImageNamed:@"gear"] identifier:nil
                           handler:^(UIAction *__unused a) { [weakHome openSettings]; }],
+        [UIAction actionWithTitle:WQLocalizedNullable(@"Windows") image:[UIImage systemImageNamed:@"square.on.square"] identifier:nil
+                          handler:^(UIAction *__unused a) { wq_windows_show(); }],
     ]];
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis"] menu:menu];
+    UISearchController *search = [[UISearchController alloc] initWithSearchResultsController:nil];
+    search.searchResultsUpdater = (id<UISearchResultsUpdating>)self;
+    search.obscuresBackgroundDuringPresentation = NO;
+    search.searchBar.placeholder = WQLocalized(@"Search");
+    self.navigationItem.searchController = search;
+    self.navigationItem.hidesSearchBarWhenScrolling = NO;
+    self.definesPresentationContext = YES;
 
     [self buildInterface];
     [self rebuildLocations];
@@ -10129,6 +10199,30 @@ static BOOL wq_tools_in_browse(void);
 {
     WQDirViewController *dir = [[WQDirViewController alloc] initWithPath:path title:title];
     [self.navigationController pushViewController:dir animated:YES];
+}
+
+- (void)updateSearchResultsForSearchController:(UISearchController *)searchController
+{
+    NSString *query = searchController.searchBar.text;
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:_contentStack];
+    while (queue.count) {
+        UIView *view = queue.lastObject;
+        [queue removeLastObject];
+        if ([view isKindOfClass:WQPrismCardView.class])
+            view.hidden = query.length && ![view.accessibilityLabel localizedStandardContainsString:query];
+        else [queue addObjectsFromArray:view.subviews];
+    }
+}
+
+// An active search makes iOS refuse presentations from this screen.
+- (void)presentViewController:(UIViewController *)controller animated:(BOOL)animated completion:(void (^)(void))completion
+{
+    UIViewController *presenter = wq_presentation_host(self);
+    if (presenter != self && controller != presenter) {
+        [presenter presentViewController:controller animated:animated completion:completion];
+        return;
+    }
+    [super presentViewController:controller animated:animated completion:completion];
 }
 
 - (void)openOnMyPhone
@@ -11885,6 +11979,7 @@ static BOOL gWQWindowsTestingLaunch;   // the simulator fixture: a launch withou
 
 @end
 
+static void wq_windows_show(void) { [gWQWindows showSwitcher]; }
 static void wq_windows_stack_changed(UINavigationController *nav) { [gWQWindows stackChanged:nav]; }
 static UIBarButtonItem *wq_windows_bar_item(void) { return [[WQWindowsBarItem alloc] initForWindows]; }
 static BOOL wq_windows_reopen(UIViewController *startScreen) { return [gWQWindows reopenFrom:startScreen]; }
