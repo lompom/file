@@ -3676,7 +3676,8 @@ static NSArray<UIMenuElement *> *wq_files_menu_groups(NSArray<UIMenuElement *> *
 {
     NSArray<NSString *> *first = @[WQLocalized(@"Copy to Folder…"), WQLocalized(@"Move…")];
     NSArray<NSString *> *second = @[WQLocalized(@"Get Info"), WQLocalized(@"Quick Look"), WQLocalized(@"Rename"), WQLocalized(@"Compress"),
-                                    WQLocalized(@"Extract"), WQLocalized(@"Duplicate")];
+                                    WQLocalized(@"Extract"), WQLocalized(@"Duplicate"),
+                                    WQLocalized(@"New Folder with Item")];
     NSMutableArray<UIMenuElement *> *top = [NSMutableArray new], *own = [NSMutableArray new],
         *rest = [NSMutableArray new], *last = [NSMutableArray new];
     for (NSString *title in first)
@@ -5907,6 +5908,13 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
                     if (latest) [weakSelf duplicateItem:latest];
                 }]];
             }
+            if (!current.isLink && (current.isDir || current.isRegular)) {
+                [actions addObject:[UIAction actionWithTitle:WQLocalized(@"New Folder with Item") image:[UIImage systemImageNamed:@"folder.badge.plus"]
+                                                  identifier:nil handler:^(UIAction *__unused a) {
+                    WQItem *latest = currentItem();
+                    if (latest) [weakSelf promptNewFolderWithItem:latest];
+                }]];
+            }
             if (!current.isDir && current.isRegular &&
                 [current.name.pathExtension caseInsensitiveCompare:@"zip"] == NSOrderedSame) {
                 [actions addObject:[UIAction actionWithTitle:WQLocalizedNullable(@"Extract") image:[UIImage systemImageNamed:@"archivebox"]
@@ -5963,6 +5971,32 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
         if (name.length == 0 || [name containsString:@"/"]) return;
         NSString *path = [self->_path stringByAppendingPathComponent:name];
         [self runIO:^BOOL(NSString **error) { return wq_create_dir(path, error); } failure:WQLocalizedNullable(@"Cannot create folder")];
+    })];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+// As in Files: make a folder here and move the item into it.
+- (void)promptNewFolderWithItem:(WQItem *)item
+{
+    UIAlertController *alert = wq_alert_controller(@"New Folder", WQVerbatim(_path), UIAlertControllerStyleAlert);
+    NSString *suggested = [self unusedName:WQLocalized(@"New Folder") extension:@""];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *f) { f.text = suggested; }];
+    [alert addAction:wq_alert_action(@"Cancel", UIAlertActionStyleCancel, nil)];
+    __weak UIAlertController *weakAlert = alert;   // the action belongs to the alert
+    NSString *parent = _path;
+    id identity = item.identity ?: wq_item_identity(item.path) ?: (id)NSNull.null;
+    [alert addAction:wq_alert_action(@"Create", UIAlertActionStyleDefault, ^(UIAlertAction *__unused a) {
+        NSString *name = weakAlert.textFields.firstObject.text;
+        if (name.length == 0 || [name containsString:@"/"]) return;
+        NSString *folder = [parent stringByAppendingPathComponent:name];
+        [self runIO:^BOOL(NSString **error) {
+            if (!wq_create_dir(folder, error)) return NO;
+            NSString *first = nil;
+            if (!wq_move_batch(@[item.path], @[identity], folder, &first)) return YES;
+            if (error) *error = first;
+            rmdir(folder.fileSystemRepresentation);   // only removes it if still empty
+            return NO;
+        } failure:WQLocalizedNullable(@"Cannot move")];
     })];
     [self presentViewController:alert animated:YES completion:nil];
 }
