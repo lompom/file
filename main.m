@@ -51,6 +51,7 @@
 #import <sys/mount.h>
 
 static UIImage *wq_item_symbol(NSString *symbol, NSString *path);
+static void wq_carry_moved_colors(NSArray<NSString *> *paths, NSString *destination);
 
 static BOOL wq_looks_like_uuid(NSString *name)
 {
@@ -3697,6 +3698,29 @@ static UIImage *wq_item_symbol(NSString *symbol, NSString *path)
     return color ? [image imageWithTintColor:color renderingMode:UIImageRenderingModeAlwaysOriginal] : image;
 }
 
+// A renamed or moved folder keeps its color, and so do the folders inside it.
+static void wq_carry_folder_colors(NSString *from, NSString *to)
+{
+    struct stat st;
+    // Only once the item really left its old place for the new one.
+    if (lstat(from.fileSystemRepresentation, &st) == 0 || lstat(to.fileSystemRepresentation, &st) != 0) return;
+    NSString *old = WQCanonicalVarPath(from), *fresh = WQCanonicalVarPath(to);
+    NSDictionary *saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:WQFolderColorsKey];
+    NSMutableDictionary *colors = [saved mutableCopy];
+    for (NSString *key in saved) {
+        if (![key isEqualToString:old] && ![key hasPrefix:[old stringByAppendingString:@"/"]]) continue;
+        colors[[fresh stringByAppendingString:[key substringFromIndex:old.length]]] = saved[key];
+        colors[key] = nil;
+    }
+    if (colors) [NSUserDefaults.standardUserDefaults setObject:colors forKey:WQFolderColorsKey];
+}
+
+static void wq_carry_moved_colors(NSArray<NSString *> *paths, NSString *destination)
+{
+    for (NSString *path in paths)
+        wq_carry_folder_colors(path, [destination stringByAppendingPathComponent:path.lastPathComponent]);
+}
+
 static UIMenu *wq_folder_color_menu(NSString *path, void (^changed)(void))
 {
     // Colored circles need no translation, and VoiceOver reads their names.
@@ -4679,6 +4703,7 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
     [self runIO:^BOOL(NSString **error) {
         NSString *first = nil;
         NSUInteger failed = wq_move_batch(paths, identities, dest, &first);
+        wq_carry_moved_colors(paths, dest);
         if (failed && error) *error = first;
         return failed == 0;
     } failure:WQLocalizedNullable(@"Cannot move")];
@@ -4939,6 +4964,7 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
         // with rows still in the -wal; see wq_move_batch.
         NSString *first = nil;
         NSUInteger failed = wq_move_batch(paths, identities, dest, &first);
+        wq_carry_moved_colors(paths, dest);
         if (failed && error) {
             *error = paths.count == 1 ? first
                 : WQLocalizedFormat(@"Items not moved: %lu of %lu.\n\n%@", (unsigned long)failed, (unsigned long)paths.count, first);
@@ -6054,6 +6080,7 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
             if (!wq_create_dir(folder, error)) return NO;
             NSString *first = nil;
             NSUInteger failed = wq_move_batch(paths, identities, folder, &first);
+            wq_carry_moved_colors(paths, folder);
             if (!failed) return YES;
             if (error) *error = paths.count == 1 ? first
                 : WQLocalizedFormat(@"Items not moved: %lu of %lu.\n\n%@", (unsigned long)failed, (unsigned long)paths.count, first);
@@ -6083,7 +6110,11 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
     __weak UIAlertController *weakAlert = alert;   // the action belongs to the alert
     [alert addAction:wq_alert_action(@"Rename", UIAlertActionStyleDefault, ^(UIAlertAction *__unused a) {
         NSString *name = weakAlert.textFields.firstObject.text;
-        [self runIO:^BOOL(NSString **error) { return wq_rename_expecting(item.path, name, item.identity, error); } failure:WQLocalizedNullable(@"Cannot rename")];
+        [self runIO:^BOOL(NSString **error) {
+            if (!wq_rename_expecting(item.path, name, item.identity, error)) return NO;
+            wq_carry_folder_colors(item.path, [item.path.stringByDeletingLastPathComponent stringByAppendingPathComponent:name]);
+            return YES;
+        } failure:WQLocalizedNullable(@"Cannot rename")];
     })];
     [self presentViewController:alert animated:YES completion:nil];
 }
@@ -7949,7 +7980,7 @@ static UIBarButtonItem *wq_builds_bar_button(UIViewController *host)
     UIListContentConfiguration *content = [UIListContentConfiguration subtitleCellConfiguration];
     content.text = wq_favorite_label(favorite);
     content.secondaryText = favorite[@"path"];
-    content.image = [UIImage systemImageNamed:@"star"];
+    content.image = wq_item_symbol(@"folder.fill", favorite[@"path"]);
     cell.contentConfiguration = content;
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     return cell;
@@ -8173,6 +8204,7 @@ static NSArray<UIColor *> *WQPrismTone(NSString *tone)
                        symbol:(NSString *)symbol
                          tone:(NSString *)tone
                       compact:(BOOL)compact;
+- (void)showFolderColorForPath:(NSString *)path;
 @end
 
 // Cap the brightness under white text, including for a custom Card Color.
@@ -8228,6 +8260,16 @@ static BOOL gWQTallHome;
 {
     [super traitCollectionDidChange:previous];
     if (previous && previous.userInterfaceStyle != self.traitCollection.userInterfaceStyle) [self updateTint];
+}
+
+- (void)showFolderColorForPath:(NSString *)path
+{
+    UIImage *colored = wq_item_symbol(@"folder.fill", path);
+    if (colored.renderingMode != UIImageRenderingModeAlwaysOriginal) return;   // no color picked
+    UIImageView *view = _symbol;
+    for (UIView *child in _icon.subviews)
+        if (!view && [child isKindOfClass:UIImageView.class]) view = (UIImageView *)child;
+    view.image = colored;
 }
 
 - (void)configureHorizontalCard:(NSString *)symbol compact:(BOOL)compact
@@ -10173,6 +10215,7 @@ static void wq_windows_show(void);
             card.metaLabel.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
             card.metaLabel.textAlignment = NSTextAlignmentLeft;
             card.accessibilityIdentifier = @"favorite-row";
+            [card showFolderColorForPath:path];
             [_favoritesList addArrangedSubview:card];
             continue;
         }
