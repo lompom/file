@@ -2409,6 +2409,7 @@ static void wq_confirm_delete_selection(UIViewController *host, NSArray<NSString
 @property (nonatomic, readonly) UILabel *detail;
 @property (nonatomic, readonly) UIImageView *check;
 @property (nonatomic) BOOL thumbnail;   // the picture is the file's content: fill the square
+@property (nonatomic, readonly) BOOL tappedName;   // the last tap was on the name
 @end
 
 @implementation WQGridTile
@@ -2422,8 +2423,8 @@ static void wq_confirm_delete_selection(UIViewController *host, NSArray<NSString
         _picture.layer.cornerCurve = kCACornerCurveContinuous;
         _name = [UILabel new];
         _name.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
-        _name.numberOfLines = 2;
-        _name.lineBreakMode = NSLineBreakByTruncatingMiddle;
+        _name.numberOfLines = 0;   // the whole name and extension
+        _name.lineBreakMode = NSLineBreakByWordWrapping;
         _name.textAlignment = NSTextAlignmentCenter;
         _detail = [UILabel new];
         _detail.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption2];
@@ -2436,7 +2437,7 @@ static void wq_confirm_delete_selection(UIViewController *host, NSArray<NSString
         _check.layer.cornerRadius = 12;
         _check.clipsToBounds = YES;
         for (UIView *view in @[_picture, _name, _detail, _check]) [self addSubview:view];
-        [self addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped)]];
+        [self addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped:)]];
         [self addInteraction:[[UIContextMenuInteraction alloc] initWithDelegate:self]];
         self.isAccessibilityElement = YES;
         self.accessibilityTraits = UIAccessibilityTraitButton;
@@ -2444,8 +2445,9 @@ static void wq_confirm_delete_selection(UIViewController *host, NSArray<NSString
     return self;
 }
 
-- (void)tapped
+- (void)tapped:(UITapGestureRecognizer *)tap
 {
+    _tappedName = CGRectContainsPoint(_name.frame, [tap locationInView:self]);
     [UIView animateWithDuration:0.08 animations:^{ self.alpha = 0.5; } completion:^(BOOL __unused finished) {
         [UIView animateWithDuration:0.15 animations:^{ self.alpha = 1; }];
     }];
@@ -2473,11 +2475,20 @@ static void wq_confirm_delete_selection(UIViewController *host, NSArray<NSString
         _picture.contentMode = UIViewContentModeScaleAspectFit;
     }
     CGFloat y = CGRectGetMaxY(square) + 6;
-    CGFloat nameHeight = ceil(_name.font.lineHeight * 2);
-    CGSize fit = [_name sizeThatFits:CGSizeMake(w - 4, nameHeight)];
-    _name.frame = CGRectMake(2, y, w - 4, MIN(nameHeight, ceil(fit.height)));
+    CGSize fit = [_name sizeThatFits:CGSizeMake(w - 4, CGFLOAT_MAX)];
+    _name.frame = CGRectMake(2, y, w - 4, ceil(fit.height));
     _detail.frame = CGRectMake(2, CGRectGetMaxY(_name.frame) + 1, w - 4, ceil(_detail.font.lineHeight * 2));
     _check.frame = CGRectMake(CGRectGetMaxX(square) - 18, CGRectGetMinY(square) - 2, 24, 24);
+}
+
+// How much taller than two lines a name is in a tile `width` wide.
++ (CGFloat)extraHeightForName:(NSString *)name width:(CGFloat)width
+{
+    UIFont *font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    CGRect fit = [name boundingRectWithSize:CGSizeMake(width - 4, CGFLOAT_MAX)
+                                    options:NSStringDrawingUsesLineFragmentOrigin
+                                 attributes:@{NSFontAttributeName: font} context:nil];
+    return MAX(0, ceil(fit.size.height) - ceil(font.lineHeight * 2));
 }
 
 // Height of a tile `width` wide, for the row.
@@ -3787,6 +3798,8 @@ static NSArray<UIMenuElement *> *wq_files_menu_groups(NSArray<UIMenuElement *> *
 @implementation WQDirViewController {
     NSString *_path;
     NSArray<WQItem *> *_all;     // everything in the folder
+    UIView *_dropMark;           // darkens the folder under a drag, with the count
+    NSString *_hoverPath;        // that folder; held there, it opens
     NSArray<WQItem *> *_sortedAll;   // _all in display order; nil when the order has to be worked out again
     NSInteger _sortedBy;             // the sort settings _sortedAll was made with
     // Per listing, not per tap, cell or keystroke: both read the disk.
@@ -3895,6 +3908,16 @@ static NSString *wq_builtin_title_key(NSString *path, NSString *title);
 {
     NSUInteger n = (NSUInteger)floor((width - 2 * kWQGridInset + kWQGridGap) / (kWQGridMinTile + kWQGridGap));
     return MAX((NSUInteger)3, n);
+}
+
+- (CGFloat)gridRowHeightForRow:(NSUInteger)row
+{
+    NSUInteger n = MAX((NSUInteger)1, _gridColumns);
+    CGFloat width = MAX(floor(([self gridWidth] - 2 * kWQGridInset - (n - 1) * kWQGridGap) / n), 40);
+    CGFloat extra = 0;
+    for (NSUInteger i = row * n; i < MIN((row + 1) * n, _items.count); i++)
+        extra = MAX(extra, [WQGridTile extraHeightForName:_items[i].label ?: _items[i].name width:width]);
+    return [self gridRowHeight] + extra;
 }
 
 - (CGFloat)gridRowHeight
@@ -4071,6 +4094,13 @@ static NSString *wq_builtin_title_key(NSString *path, NSString *title);
 - (void)gridTileTapped:(WQGridTile *)tile
 {
     if (![self grid] || tile.index >= _items.count) return;
+    WQItem *item = _items[tile.index];
+    // As in Files: tapping the name renames, tapping the picture opens.
+    if (tile.tappedName && !_selectingFiles && !_selectingBackups && [self canEditHere] &&
+        !item.isLink && !item.unreadable && !item.label) {
+        [self promptRename:item];
+        return;
+    }
     [self activateItemAtIndex:tile.index];
 }
 
@@ -4697,23 +4727,88 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
     return view.window ? [[UITargetedDragPreview alloc] initWithView:view] : nil;
 }
 
+// The folder under the drag, or else the one being shown.
 - (NSString *)folderForDrop:(id<UIDropSession>)session
 {
     NSArray<NSString *> *paths = session.localDragSession.localContext;
+    if (![self canEditHere] || !paths.count) return nil;
     WQItem *target = [self itemAt:[session locationInView:self.tableView] view:NULL];
-    if (![self canEditHere] || !paths.count || !target.isDir || target.isLink || [paths containsObject:target.path]) return nil;
-    return target.path;
+    NSString *dest = target.isDir && !target.isLink && ![paths containsObject:target.path] ? target.path : _path;
+    for (NSString *path in paths)
+        if ([path.stringByDeletingLastPathComponent isEqualToString:dest] || [path isEqualToString:dest] ||
+            [dest hasPrefix:[path stringByAppendingString:@"/"]]) return nil;
+    return dest;
+}
+
+- (void)clearDropMark
+{
+    [_dropMark removeFromSuperview];
+    _dropMark = nil;
+    _hoverPath = nil;
+}
+
+- (void)markDrop:(id<UIDropSession>)session folder:(NSString *)dest
+{
+    UIView *shown = nil;
+    WQItem *target = [self itemAt:[session locationInView:self.tableView] view:&shown];
+    if (!dest || !shown || ![target.path isEqualToString:dest]) { [self clearDropMark]; return; }
+    if ([_hoverPath isEqualToString:dest] && _dropMark.superview == shown) return;
+    [self clearDropMark];
+    _hoverPath = dest;
+    _dropMark = [[UIView alloc] initWithFrame:shown.bounds];
+    _dropMark.userInteractionEnabled = NO;
+    _dropMark.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.25];
+    _dropMark.layer.cornerRadius = 10;
+    UILabel *badge = [[UILabel alloc] initWithFrame:CGRectMake(2, 2, 34, 22)];
+    badge.text = [NSString stringWithFormat:@"%lu+", (unsigned long)[session.localDragSession.localContext count]];
+    badge.font = [UIFont boldSystemFontOfSize:13];
+    badge.textAlignment = NSTextAlignmentCenter;
+    badge.textColor = UIColor.whiteColor;
+    badge.backgroundColor = UIColor.systemBlueColor;
+    badge.layer.cornerRadius = 11;
+    badge.clipsToBounds = YES;
+    [_dropMark addSubview:badge];
+    [shown addSubview:_dropMark];
+    // Held over a folder, it opens, so the drop can go further in.
+    UIView *mark = _dropMark;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf openHeldFolder:dest mark:mark];
+    });
+}
+
+- (void)openHeldFolder:(NSString *)path mark:(UIView *)mark
+{
+    // A mark that was replaced or removed means the drag moved on.
+    if (mark != _dropMark || self.navigationController.topViewController != self) return;
+    [self clearDropMark];
+    if (_selectingFiles) [self exitFileSelection];
+    for (NSUInteger i = 0; i < _items.count; i++)
+        if ([_items[i].path isEqualToString:path]) { [self activateItemAtIndex:i]; return; }
+}
+
+- (void)dropInteraction:(UIDropInteraction *)__unused interaction sessionDidExit:(id<UIDropSession>)__unused session
+{
+    [self clearDropMark];
+}
+
+- (void)dropInteraction:(UIDropInteraction *)__unused interaction sessionDidEnd:(id<UIDropSession>)__unused session
+{
+    [self clearDropMark];
 }
 
 - (UIDropProposal *)dropInteraction:(UIDropInteraction *)__unused interaction sessionDidUpdate:(id<UIDropSession>)session
 {
-    return [[UIDropProposal alloc] initWithDropOperation:[self folderForDrop:session] ? UIDropOperationMove : UIDropOperationCancel];
+    NSString *dest = [self folderForDrop:session];
+    [self markDrop:session folder:dest];
+    return [[UIDropProposal alloc] initWithDropOperation:dest ? UIDropOperationMove : UIDropOperationCancel];
 }
 
 - (void)dropInteraction:(UIDropInteraction *)__unused interaction performDrop:(id<UIDropSession>)session
 {
     NSString *dest = [self folderForDrop:session];
     NSArray<NSString *> *paths = session.localDragSession.localContext;
+    [self clearDropMark];
     if (!dest) return;
     NSArray *identities = [self identitiesForPaths:paths];
     if (_selectingFiles) [self exitFileSelection];
@@ -5585,7 +5680,7 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
 
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath
 {
-    return [self grid] ? [self gridRowHeight] : UITableViewAutomaticDimension;
+    return [self grid] ? [self gridRowHeightForRow:(NSUInteger)indexPath.row] : UITableViewAutomaticDimension;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath
@@ -5661,6 +5756,7 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
                       _mayHaveThumbnails && wq_thumbnails_on());
     if (appIcon && !thumbnail) c.imageProperties.maximumSize = CGSizeMake(36, 36);
     if (wq_folder_compact()) wq_compact_row(c);
+    c.textProperties.numberOfLines = 0;
     if (item.unreadable) {
         c.textProperties.color = UIColor.tertiaryLabelColor;
         c.secondaryTextProperties.color = UIColor.tertiaryLabelColor;
