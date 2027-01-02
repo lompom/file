@@ -1261,13 +1261,13 @@ static NSArray<NSDictionary *> *wq_favorites(void)
     return valid;
 }
 
-// The folder's name, with the alias beside it. The alias only labels the
+// The alias when there is one, else the folder's name. The alias only labels the
 // Favorite; the folder itself is never renamed.
 static NSString *wq_favorite_label(NSDictionary *entry)
 {
     NSString *name = entry[@"title"] ?: [entry[@"path"] lastPathComponent];
     NSString *alias = entry[@"alias"];
-    return alias.length ? [NSString stringWithFormat:@"%@ (%@)", name, alias] : name;
+    return alias.length ? alias : name;
 }
 
 static NSUInteger wq_favorite_index(NSArray<NSDictionary *> *favorites, NSString *path);
@@ -6229,7 +6229,14 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
             return YES;
         } failure:WQLocalizedNullable(@"Cannot rename")];
     })];
-    [self presentViewController:alert animated:YES completion:nil];
+    [self presentViewController:alert animated:YES completion:^{
+        // As in Files: the name is selected, the extension is left alone.
+        UITextField *field = alert.textFields.firstObject;
+        NSString *stem = item.isDir ? item.name : item.name.stringByDeletingPathExtension;
+        [field becomeFirstResponder];
+        UITextPosition *end = [field positionFromPosition:field.beginningOfDocument offset:(NSInteger)stem.length];
+        if (end) field.selectedTextRange = [field textRangeFromPosition:field.beginningOfDocument toPosition:end];
+    }];
 }
 
 - (void)confirmDeleteBackup:(WQItem *)item
