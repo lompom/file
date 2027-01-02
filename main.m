@@ -50,6 +50,8 @@
 #import <objc/runtime.h>
 #import <sys/mount.h>
 
+static UIImage *wq_item_symbol(NSString *symbol, NSString *path);
+
 static BOOL wq_looks_like_uuid(NSString *name)
 {
     return name.length == 36 && [[NSUUID alloc] initWithUUIDString:name] != nil;
@@ -3124,8 +3126,8 @@ static NSArray<WQItem *> *wq_outermost_items(NSArray<WQItem *> *items)
         tile.picture.image = thumbnail;
         tile.picture.backgroundColor = UIColor.secondarySystemFillColor;
     } else {
-        tile.picture.image = [UIImage systemImageNamed:item.isDir ? @"folder.fill" : @"doc"
-            withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:56 weight:UIImageSymbolWeightLight]];
+        tile.picture.image = [wq_item_symbol(item.isDir ? @"folder.fill" : @"doc", item.path)
+            imageByApplyingSymbolConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:56 weight:UIImageSymbolWeightLight]];
         tile.picture.backgroundColor = nil;
         tile.picture.tintColor = item.isDir ? nil : UIColor.secondaryLabelColor;
     }
@@ -3177,7 +3179,7 @@ static NSArray<WQItem *> *wq_outermost_items(NSArray<WQItem *> *items)
     content.secondaryTextProperties.color = UIColor.secondaryLabelColor;
     content.secondaryTextProperties.numberOfLines = 3;
     content.secondaryTextProperties.lineBreakMode = NSLineBreakByTruncatingMiddle;
-    wq_list_row_image(content, [self thumbnailFor:item], [UIImage systemImageNamed:item.isDir ? @"folder.fill" : @"doc"], wq_thumbnails_on());
+    wq_list_row_image(content, [self thumbnailFor:item], wq_item_symbol(item.isDir ? @"folder.fill" : @"doc", item.path), wq_thumbnails_on());
     if (wq_folder_compact()) wq_compact_row(content);
     cell.contentConfiguration = content;
     cell.accessoryType = _selecting
@@ -3672,12 +3674,58 @@ static void wq_quick_look(UIViewController *host, NSString *path)
     });
 }
 
+// Folder colors, as in Files. Kept by path in this app's own defaults: Apple's
+// Files won't show them, and renaming or moving a folder drops its color.
+static NSString * const WQFolderColorsKey = @"wqFolderColors";
+
+static UIColor *wq_folder_color(NSString *name)
+{
+    if ([name isEqualToString:@"red"]) return UIColor.systemRedColor;
+    if ([name isEqualToString:@"orange"]) return UIColor.systemOrangeColor;
+    if ([name isEqualToString:@"yellow"]) return UIColor.systemYellowColor;
+    if ([name isEqualToString:@"green"]) return UIColor.systemGreenColor;
+    if ([name isEqualToString:@"purple"]) return UIColor.systemPurpleColor;
+    return nil;
+}
+
+static UIImage *wq_item_symbol(NSString *symbol, NSString *path)
+{
+    UIImage *image = [UIImage systemImageNamed:symbol];
+    if (![symbol isEqualToString:@"folder.fill"]) return image;
+    NSString *name = [NSUserDefaults.standardUserDefaults dictionaryForKey:WQFolderColorsKey][WQCanonicalVarPath(path)];
+    UIColor *color = [name isKindOfClass:NSString.class] ? wq_folder_color(name) : nil;
+    return color ? [image imageWithTintColor:color renderingMode:UIImageRenderingModeAlwaysOriginal] : image;
+}
+
+static UIMenu *wq_folder_color_menu(NSString *path, void (^changed)(void))
+{
+    // Colored circles need no translation, and VoiceOver reads their names.
+    NSArray *choices = @[@[@"🔵", @""], @[@"🔴", @"red"], @[@"🟠", @"orange"],
+                         @[@"🟡", @"yellow"], @[@"🟢", @"green"], @[@"🟣", @"purple"]];
+    NSString *key = WQCanonicalVarPath(path);
+    NSString *current = [NSUserDefaults.standardUserDefaults dictionaryForKey:WQFolderColorsKey][key] ?: @"";
+    NSMutableArray<UIMenuElement *> *actions = [NSMutableArray array];
+    for (NSArray<NSString *> *choice in choices) {
+        UIAction *action = [UIAction actionWithTitle:choice[0] image:nil identifier:nil handler:^(UIAction *__unused a) {
+            NSMutableDictionary *colors = [[NSUserDefaults.standardUserDefaults dictionaryForKey:WQFolderColorsKey] mutableCopy]
+                ?: [NSMutableDictionary dictionary];
+            colors[key] = choice[1].length ? choice[1] : nil;
+            [NSUserDefaults.standardUserDefaults setObject:colors forKey:WQFolderColorsKey];
+            changed();
+        }];
+        if ([current isEqualToString:choice[1]]) action.state = UIMenuElementStateOn;
+        [actions addObject:action];
+    }
+    return [UIMenu menuWithTitle:WQLocalized(@"Folder Color") image:[UIImage systemImageNamed:@"paintpalette"]
+                      identifier:nil options:0 children:actions];
+}
+
 static NSArray<UIMenuElement *> *wq_files_menu_groups(NSArray<UIMenuElement *> *actions)
 {
     NSArray<NSString *> *first = @[WQLocalized(@"Copy to Folder…"), WQLocalized(@"Move…")];
     NSArray<NSString *> *second = @[WQLocalized(@"Get Info"), WQLocalized(@"Quick Look"), WQLocalized(@"Rename"), WQLocalized(@"Compress"),
                                     WQLocalized(@"Extract"), WQLocalized(@"Duplicate"),
-                                    WQLocalized(@"New Folder with Item")];
+                                    WQLocalized(@"New Folder with Item"), WQLocalized(@"Folder Color")];
     NSMutableArray<UIMenuElement *> *top = [NSMutableArray new], *own = [NSMutableArray new],
         *rest = [NSMutableArray new], *last = [NSMutableArray new];
     for (NSString *title in first)
@@ -3960,8 +4008,8 @@ static NSString *wq_builtin_title_key(NSString *path, NSString *title);
     } else {
         NSString *symbol = item.unreadable ? (item.isDir ? @"lock.fill" : @"lock.doc")
                          : item.isDir ? @"folder.fill" : item.isLink ? @"link" : @"doc";
-        tile.picture.image = [UIImage systemImageNamed:symbol
-            withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:56 weight:UIImageSymbolWeightLight]];
+        tile.picture.image = [wq_item_symbol(symbol, item.path)
+            imageByApplyingSymbolConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:56 weight:UIImageSymbolWeightLight]];
         tile.picture.backgroundColor = nil;
         tile.picture.tintColor = item.unreadable ? UIColor.tertiaryLabelColor : item.isDir ? nil : UIColor.secondaryLabelColor;
     }
@@ -5565,8 +5613,8 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
     c.secondaryTextProperties.color = UIColor.secondaryLabelColor;
     UIImage *appIcon = item.bundleID ? wq_app_icon(item.bundleID) : nil;
     UIImage *thumbnail = [self thumbnailForItem:item];
-    wq_list_row_image(c, thumbnail, appIcon ?: [UIImage systemImageNamed:item.unreadable ? (item.isDir ? @"lock.fill" : @"lock.doc")
-                                                 : item.isDir ? @"folder.fill" : (item.isLink ? @"link" : @"doc")],
+    wq_list_row_image(c, thumbnail, appIcon ?: wq_item_symbol(item.unreadable ? (item.isDir ? @"lock.fill" : @"lock.doc")
+                                                 : item.isDir ? @"folder.fill" : (item.isLink ? @"link" : @"doc"), item.path),
                       _mayHaveThumbnails && wq_thumbnails_on());
     if (appIcon && !thumbnail) c.imageProperties.maximumSize = CGSizeMake(36, 36);
     if (wq_folder_compact()) wq_compact_row(c);
@@ -5908,6 +5956,9 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
                     WQItem *latest = currentItem();
                     if (latest) [weakSelf duplicateItem:latest];
                 }]];
+            }
+            if (!current.isLink && current.isDir) {
+                [actions addObject:wq_folder_color_menu(current.path, ^{ [weakSelf.tableView reloadData]; })];
             }
             if (!current.isLink && (current.isDir || current.isRegular)) {
                 [actions addObject:[UIAction actionWithTitle:WQLocalized(@"New Folder with Item") image:[UIImage systemImageNamed:@"folder.badge.plus"]
