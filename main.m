@@ -3713,6 +3713,23 @@ static void wq_carry_folder_colors(NSString *from, NSString *to)
         colors[key] = nil;
     }
     if (colors) [NSUserDefaults.standardUserDefaults setObject:colors forKey:WQFolderColorsKey];
+
+    // Favorites follow too, keeping their alias and order.
+    NSMutableArray *favorites = [wq_favorites() mutableCopy];
+    BOOL changed = NO;
+    for (NSUInteger i = 0; i < favorites.count; i++) {
+        NSString *path = WQCanonicalVarPath(favorites[i][@"path"]);
+        if (![path isEqualToString:old] && ![path hasPrefix:[old stringByAppendingString:@"/"]]) continue;
+        NSMutableDictionary *entry = [favorites[i] mutableCopy];
+        // A title that was just the folder's name takes the new name.
+        if ([path isEqualToString:old] && ([entry[@"title"] isEqualToString:old.lastPathComponent] ||
+                                           [entry[@"title"] isEqualToString:entry[@"path"]]))
+            entry[@"title"] = to.lastPathComponent;
+        entry[@"path"] = [to stringByAppendingString:[path substringFromIndex:old.length]];
+        favorites[i] = entry;
+        changed = YES;
+    }
+    if (changed) [NSUserDefaults.standardUserDefaults setObject:favorites forKey:kWQFavorites];
 }
 
 static void wq_carry_moved_colors(NSArray<NSString *> *paths, NSString *destination)
