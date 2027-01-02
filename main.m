@@ -3639,6 +3639,9 @@ static void wq_open_custom_inspector(UIViewController *host, NSString *path, UIV
 // Subfolders (#112) searches everything below on Search. Remembered.
 static NSString *const kWQSearchSubfoldersPref = @"WQSearchSubfolders";
 
+// Bundle ids of app folders hidden by hand from On My iPhone.
+static NSString *const WQAppFolderHiddenKey = @"wqAppFolderHidden";
+
 // Whether an app shares its Documents with Files: 1 yes, 0 no, -1 when its
 // Info.plist can't be read either way.
 static int wq_app_shares_documents(NSString *bid)
@@ -3682,6 +3685,7 @@ static NSArray<WQItem *> *wq_app_document_folders(void)
     void (^consider)(NSString *bid, NSString *home, BOOL mine) = ^(NSString *bid, NSString *home, BOOL mine) {
         if (!bid.length || !home.length || [seen containsObject:bid]) return;
         if (!mine) {
+            if ([[NSUserDefaults.standardUserDefaults arrayForKey:WQAppFolderHiddenKey] containsObject:bid]) return;
             apps++;
             int shares = wq_app_shares_documents(bid);
             if (shares == 0) { hidden++; return; }
@@ -6034,10 +6038,32 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
     return [self menuConfigurationForItem:_items[(NSUInteger)indexPath.row]];
 }
 
+// An app folder's menu: Hide, and on this app's own folder, Show All, which
+// brings the hidden ones back.
+- (UIContextMenuConfiguration *)appFolderMenuConfigurationForItem:(WQItem *)item
+{
+    NSString *bid = item.bundleID;
+    BOOL mine = [bid isEqualToString:NSBundle.mainBundle.bundleIdentifier];
+    __weak typeof(self) weakSelf = self;
+    UIAction *action = [UIAction actionWithTitle:mine ? WQLocalized(@"Show All") : WQLocalized(@"Hide in On My iPhone")
+                                           image:[UIImage systemImageNamed:mine ? @"eye" : @"eye.slash"]
+                                      identifier:nil handler:^(UIAction *__unused a) {
+        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+        if (mine) [defaults removeObjectForKey:WQAppFolderHiddenKey];
+        else [defaults setObject:[([defaults arrayForKey:WQAppFolderHiddenKey] ?: @[]) arrayByAddingObject:bid]
+                          forKey:WQAppFolderHiddenKey];
+        [weakSelf reload];
+    }];
+    return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil
+        actionProvider:^UIMenu *(NSArray<UIMenuElement *> *__unused suggested) {
+        return [UIMenu menuWithTitle:@"" children:@[action]];
+    }];
+}
+
 // The touch-and-hold menu of a row or tile.
 - (UIContextMenuConfiguration *)menuConfigurationForItem:(WQItem *)item
 {
-    if (item.appFolder) return nil;
+    if (item.appFolder) return [self appFolderMenuConfigurationForItem:item];
     NSString *itemPath = [item.path copy];
     __weak typeof(self) weakSelf = self;
     WQItem *(^currentItem)(void) = ^WQItem *{
