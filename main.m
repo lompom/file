@@ -48,6 +48,7 @@
 #import <QuickLook/QuickLook.h>
 #import <QuickLook/QuickLook.h>
 #import <AVFoundation/AVFoundation.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 #import <sys/mount.h>
 
@@ -3638,6 +3639,37 @@ static void wq_open_custom_inspector(UIViewController *host, NSString *path, UIV
 // Subfolders (#112) searches everything below on Search. Remembered.
 static NSString *const kWQSearchSubfoldersPref = @"WQSearchSubfolders";
 
+// Whether an app shares its Documents with Files: 1 yes, 0 no, -1 when its
+// Info.plist can't be read either way.
+static int wq_app_shares_documents(NSString *bid)
+{
+    NSArray<NSString *> *keys = @[@"CFBundleExecutable", @"UIFileSharingEnabled",
+                                  @"LSSupportsOpeningDocumentsInPlace", @"UISupportsDocumentBrowser"];
+    NSMutableDictionary *info = [NSMutableDictionary dictionary];
+    Class proxyClass = NSClassFromString(@"LSApplicationProxy");
+    SEL factory = NSSelectorFromString(@"applicationProxyForIdentifier:");
+    SEL read = NSSelectorFromString(@"objectForInfoDictionaryKey:ofClass:");
+    @try {
+        id proxy = [proxyClass respondsToSelector:factory]
+            ? ((id (*)(id, SEL, id))objc_msgSend)(proxyClass, factory, bid) : nil;
+        if ([proxy respondsToSelector:read])
+            for (NSString *key in keys)
+                info[key] = ((id (*)(id, SEL, id, Class))objc_msgSend)(proxy, read, key,
+                    [key isEqualToString:@"CFBundleExecutable"] ? NSString.class : NSNumber.class);
+    } @catch (NSException *__unused exception) {
+        [info removeAllObjects];
+    }
+    if (!info[@"CFBundleExecutable"]) {
+        NSString *bundle = wq_bundle_path_for_id(bid);
+        NSDictionary *plist = bundle ? [NSDictionary dictionaryWithContentsOfFile:
+                                        [bundle stringByAppendingPathComponent:@"Info.plist"]] : nil;
+        if (!plist) return -1;
+        [info setDictionary:plist];
+    }
+    return [info[@"UISupportsDocumentBrowser"] boolValue] ||
+        ([info[@"UIFileSharingEnabled"] boolValue] && [info[@"LSSupportsOpeningDocumentsInPlace"] boolValue]);
+}
+
 // The Documents folders Apple's Files lists in On My iPhone: apps that share
 // their files and open them in place. Empty ones are left out, as there.
 static NSArray<WQItem *> *wq_app_document_folders(void)
@@ -3645,10 +3677,17 @@ static NSArray<WQItem *> *wq_app_document_folders(void)
     NSMutableArray<WQItem *> *folders = [NSMutableArray array];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
     NSString *own = NSBundle.mainBundle.bundleIdentifier;
+    __block NSUInteger apps = 0, hidden = 0, unknown = 0;
 
     void (^consider)(NSString *bid, NSString *home, BOOL mine) = ^(NSString *bid, NSString *home, BOOL mine) {
         if (!bid.length || !home.length || [seen containsObject:bid]) return;
-        if (!mine && !wq_grant(home)) return;
+        if (!mine) {
+            apps++;
+            int shares = wq_app_shares_documents(bid);
+            if (shares == 0) { hidden++; return; }
+            if (shares < 0) unknown++;   // listed, rather than lose a real one
+            if (!wq_grant(home)) return;
+        }
         NSString *documents = [home stringByAppendingPathComponent:@"Documents"], *error = nil;
         BOOL filled = mine;
         if (!filled) for (NSString *name in wq_list(documents, &error))
@@ -3684,6 +3723,8 @@ static NSArray<WQItem *> *wq_app_document_folders(void)
         NSString *bid = wq_container_label(path);
         if (![bid isEqualToString:own]) consider(bid, path, NO);
     }
+    wq_log(@"app folders: %lu apps, %lu don't share, %lu unreadable settings, %lu shown",
+           (unsigned long)apps, (unsigned long)hidden, (unsigned long)unknown, (unsigned long)folders.count);
     return folders;
 }
 
