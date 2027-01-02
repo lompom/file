@@ -42,6 +42,9 @@ jobs:
 
       # build.sh runs tests/run_all_tests.sh first, then writes WQFiles.ipa
       - name: Test and build
+        env:
+          # The Bitrise VM can't play audio; skips only that playback check
+          WQ_MEDIA_NO_AUDIO_OUTPUT: "1"
         run: bash ./build.sh
 
       - name: Upload IPA

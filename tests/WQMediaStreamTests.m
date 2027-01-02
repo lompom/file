@@ -254,7 +254,12 @@ static void TestPlays(NSString *path, double expectSeconds, BOOL video)
     [player seekToTime:CMTimeMakeWithSeconds(expectSeconds / 2, 600) completionHandler:^(BOOL finished) { seeked = finished; }];
     CHECK(WaitFor(^BOOL { return seeked; }, 10));
     [player play];
-    CHECK(WaitFor(^BOOL { return CMTimeGetSeconds(player.currentTime) > expectSeconds / 2 + 0.2; }, 10));
+    // A CI machine with no audio output can't advance an audio-only player.
+    if (!video && getenv("WQ_MEDIA_NO_AUDIO_OUTPUT")) {
+        printf("SKIP: %s playback advance (no audio output)\n", path.lastPathComponent.UTF8String);
+    } else {
+        CHECK(WaitFor(^BOOL { return CMTimeGetSeconds(player.currentTime) > expectSeconds / 2 + 0.2; }, 10));
+    }
     [player pause];
     if (bytes.length > 4 * 1024 * 1024) CHECK(reads > 2);   // range requests, not one read
     printf("PASS: %s streams (%lu bytes, %lu reads, %.1f s)\n", path.lastPathComponent.UTF8String,
