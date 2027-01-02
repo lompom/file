@@ -47,6 +47,7 @@
 #import <AVKit/AVKit.h>
 #import <QuickLook/QuickLook.h>
 #import <AVFoundation/AVFoundation.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 #import <sys/mount.h>
 
@@ -75,6 +76,8 @@ static BOOL wq_regular_file_for_ui(NSString *path)
 @property (nonatomic, copy) NSString *label;
 @property (nonatomic, copy) NSString *bundleID;  // for the app icon
 @property (nonatomic) BOOL isDir;
+// An app's Documents shown in On My iPhone: open only, never changed from here.
+@property (nonatomic) BOOL appFolder;
 @property (nonatomic) BOOL isLink;
 @property (nonatomic) BOOL isRegular;
 @property (nonatomic) unsigned long long size;
@@ -3635,6 +3638,57 @@ static void wq_open_custom_inspector(UIViewController *host, NSString *path, UIV
 // Subfolders (#112) searches everything below on Search. Remembered.
 static NSString *const kWQSearchSubfoldersPref = @"WQSearchSubfolders";
 
+// The Documents folders Apple's Files lists in On My iPhone: apps that share
+// their files and open them in place. Empty ones are left out, as there.
+static NSArray<WQItem *> *wq_app_document_folders(void)
+{
+    NSMutableArray<WQItem *> *folders = [NSMutableArray array];
+    id (*send)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+    id (*value)(id, SEL, NSString *, Class) = (id (*)(id, SEL, NSString *, Class))objc_msgSend;
+    Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
+    SEL defaultSel = NSSelectorFromString(@"defaultWorkspace"), appsSel = NSSelectorFromString(@"allInstalledApplications");
+    SEL containerSel = NSSelectorFromString(@"dataContainerURL"), idSel = NSSelectorFromString(@"bundleIdentifier");
+    SEL infoSel = NSSelectorFromString(@"objectForInfoDictionaryKey:ofClass:");
+    if (![workspaceClass respondsToSelector:defaultSel]) return folders;
+    @try {
+        id workspace = send(workspaceClass, defaultSel);
+        if (![workspace respondsToSelector:appsSel]) return folders;
+        for (id app in send(workspace, appsSel)) {
+            if (![app respondsToSelector:containerSel] || ![app respondsToSelector:idSel] || ![app respondsToSelector:infoSel]) continue;
+            NSNumber *shares = value(app, infoSel, @"UIFileSharingEnabled", NSNumber.class);
+            NSNumber *inPlace = value(app, infoSel, @"LSSupportsOpeningDocumentsInPlace", NSNumber.class);
+            NSNumber *browser = value(app, infoSel, @"UISupportsDocumentBrowser", NSNumber.class);
+            if (!browser.boolValue && !(shares.boolValue && inPlace.boolValue)) continue;
+            NSURL *container = send(app, containerSel);
+            NSString *bid = send(app, idSel);
+            if (!container.path.length || !bid.length || !wq_grant(container.path)) continue;
+            NSString *documents = [container.path stringByAppendingPathComponent:@"Documents"], *error = nil;
+            BOOL filled = NO;
+            for (NSString *name in wq_list(documents, &error))
+                if (![name.lastPathComponent hasPrefix:@"."]) { filled = YES; break; }
+            struct stat st;
+            if (!filled || lstat(documents.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+            WQItem *item = [WQItem new];
+            item.appFolder = YES;
+            item.isDir = YES;
+            item.path = documents;
+            item.bundleID = bid;
+            item.name = item.label = wq_display_name(bid) ?: bid;
+            item.childCount = -1;
+            item.folderSize = -1;
+            item.mode = st.st_mode;
+            item.uid = st.st_uid;
+            item.modified = wq_date_for_timespec(st.st_mtimespec);
+            item.created = [NSDate dateWithTimeIntervalSince1970:st.st_birthtimespec.tv_sec];
+            (void)wq_app_icon(bid);
+            [folders addObject:item];
+        }
+    } @catch (NSException *exception) {
+        wq_log(@"app folders: %@", exception.reason);
+    }
+    return folders;
+}
+
 @interface WQDirViewController () <WQGridTileOwner, UISearchBarDelegate, UIDragInteractionDelegate, UIDropInteractionDelegate>
 - (BOOL)wq_wantsToolbar;
 - (NSDictionary *)wq_windowFolder;
@@ -4713,7 +4767,7 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
 {
     UIView *view = nil;
     WQItem *item = [self itemAt:[session locationInView:self.tableView] view:&view];
-    if (!item || !view || ![self canEditHere] || item.isLink) return @[];
+    if (!item || !view || ![self canEditHere] || item.isLink || item.appFolder) return @[];
     NSArray<NSString *> *paths = _selectingFiles && [_selectedFiles containsObject:item.path] ? [self selectedFilePaths] : @[item.path];
     UIDragItem *drag = [[UIDragItem alloc] initWithItemProvider:[NSItemProvider new]];
     drag.localObject = view;
@@ -4973,7 +5027,7 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
 
 - (void)selectAllFiles
 {
-    for (WQItem *item in _items) [_selectedFiles addObject:item.path];
+    for (WQItem *item in _items) if (!item.appFolder) [_selectedFiles addObject:item.path];
     [self updateFileSelectionTitle];
     [self.tableView reloadData];
 }
@@ -5463,6 +5517,9 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
             }
             [items addObject:item];
         }
+        if ([path.lastPathComponent isEqualToString:@"File Provider Storage"] &&
+            [wq_container_label(path.stringByDeletingLastPathComponent) isEqualToString:@"group.com.apple.FileProvider.LocalStorage"])
+            [items addObjectsFromArray:wq_app_document_folders()];
         // The Backed Up filter's list, read here with the listing.
         NSSet *backedUp = [path.lastPathComponent isEqualToString:@"Application"] ? wq_backed_up_bundle_ids() : nil;
         // Sorted and typed here: in a large folder both held up the main thread.
@@ -5799,6 +5856,7 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
 {
     if (_error || index >= _items.count) return;
     if (_selectingFiles) {
+        if (_items[index].appFolder) return;
         NSString *path = _items[index].path;
         if ([_selectedFiles containsObject:path]) [_selectedFiles removeObject:path];
         else [_selectedFiles addObject:path];
@@ -5871,6 +5929,7 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
     if (_selectingBackups || _selectingFiles || _error || [self grid] || !wq_deleting_allowed()) return nil;
     if (indexPath.section != 0 || (NSUInteger)indexPath.row >= _items.count) return nil;
     WQItem *item = _items[(NSUInteger)indexPath.row];
+    if (item.appFolder) return nil;
     BOOL backupUnit = item.isDir && wq_backup_unit_deletable(item.path);
     BOOL regular = !self.readOnly && !_backupStorage;
     if (!backupUnit && !regular) return nil;
@@ -5910,6 +5969,7 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
     UISwipeActionsConfiguration *none = [UISwipeActionsConfiguration configurationWithActions:@[]];
     if (_selectingBackups || _selectingFiles || _error || [self grid] || self.readOnly || _backupStorage) return none;
     if (indexPath.section != 0 || (NSUInteger)indexPath.row >= _items.count) return none;
+    if (_items[(NSUInteger)indexPath.row].appFolder) return none;
     NSString *itemPath = [_items[(NSUInteger)indexPath.row].path copy];
     __weak typeof(self) weakSelf = self;
     UIContextualAction *rename = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
@@ -5938,6 +5998,7 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
 // The touch-and-hold menu of a row or tile.
 - (UIContextMenuConfiguration *)menuConfigurationForItem:(WQItem *)item
 {
+    if (item.appFolder) return nil;
     NSString *itemPath = [item.path copy];
     __weak typeof(self) weakSelf = self;
     WQItem *(^currentItem)(void) = ^WQItem *{
