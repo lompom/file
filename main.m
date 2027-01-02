@@ -46,8 +46,8 @@
 #import "WQWindows.h"
 #import <AVKit/AVKit.h>
 #import <QuickLook/QuickLook.h>
+#import <QuickLook/QuickLook.h>
 #import <AVFoundation/AVFoundation.h>
-#import <objc/message.h>
 #import <objc/runtime.h>
 #import <sys/mount.h>
 
@@ -3643,48 +3643,46 @@ static NSString *const kWQSearchSubfoldersPref = @"WQSearchSubfolders";
 static NSArray<WQItem *> *wq_app_document_folders(void)
 {
     NSMutableArray<WQItem *> *folders = [NSMutableArray array];
-    id (*send)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
-    id (*value)(id, SEL, NSString *, Class) = (id (*)(id, SEL, NSString *, Class))objc_msgSend;
-    Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
-    SEL defaultSel = NSSelectorFromString(@"defaultWorkspace"), appsSel = NSSelectorFromString(@"allInstalledApplications");
-    SEL containerSel = NSSelectorFromString(@"dataContainerURL"), idSel = NSSelectorFromString(@"bundleIdentifier");
-    SEL infoSel = NSSelectorFromString(@"objectForInfoDictionaryKey:ofClass:");
-    if (![workspaceClass respondsToSelector:defaultSel]) return folders;
-    @try {
-        id workspace = send(workspaceClass, defaultSel);
-        if (![workspace respondsToSelector:appsSel]) return folders;
-        for (id app in send(workspace, appsSel)) {
-            if (![app respondsToSelector:containerSel] || ![app respondsToSelector:idSel] || ![app respondsToSelector:infoSel]) continue;
-            NSNumber *shares = value(app, infoSel, @"UIFileSharingEnabled", NSNumber.class);
-            NSNumber *inPlace = value(app, infoSel, @"LSSupportsOpeningDocumentsInPlace", NSNumber.class);
-            NSNumber *browser = value(app, infoSel, @"UISupportsDocumentBrowser", NSNumber.class);
-            if (!browser.boolValue && !(shares.boolValue && inPlace.boolValue)) continue;
-            NSURL *container = send(app, containerSel);
-            NSString *bid = send(app, idSel);
-            if (!container.path.length || !bid.length || !wq_grant(container.path)) continue;
-            NSString *documents = [container.path stringByAppendingPathComponent:@"Documents"], *error = nil;
-            BOOL filled = NO;
-            for (NSString *name in wq_list(documents, &error))
-                if (![name.lastPathComponent hasPrefix:@"."]) { filled = YES; break; }
-            struct stat st;
-            if (!filled || lstat(documents.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
-            WQItem *item = [WQItem new];
-            item.appFolder = YES;
-            item.isDir = YES;
-            item.path = documents;
-            item.bundleID = bid;
-            item.name = item.label = wq_display_name(bid) ?: bid;
-            item.childCount = -1;
-            item.folderSize = -1;
-            item.mode = st.st_mode;
-            item.uid = st.st_uid;
-            item.modified = wq_date_for_timespec(st.st_mtimespec);
-            item.created = [NSDate dateWithTimeIntervalSince1970:st.st_birthtimespec.tv_sec];
-            (void)wq_app_icon(bid);
-            [folders addObject:item];
-        }
-    } @catch (NSException *exception) {
-        wq_log(@"app folders: %@", exception.reason);
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    NSString *own = NSBundle.mainBundle.bundleIdentifier;
+
+    void (^consider)(NSString *bid, NSString *home, BOOL mine) = ^(NSString *bid, NSString *home, BOOL mine) {
+        if (!bid.length || !home.length || [seen containsObject:bid]) return;
+        if (!mine && !wq_grant(home)) return;
+        NSString *documents = [home stringByAppendingPathComponent:@"Documents"], *error = nil;
+        BOOL filled = mine;
+        if (!filled) for (NSString *name in wq_list(documents, &error))
+            if (![name.lastPathComponent hasPrefix:@"."]) { filled = YES; break; }
+        struct stat st;
+        if (!filled || lstat(documents.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) return;
+        [seen addObject:bid];
+        WQItem *item = [WQItem new];
+        item.appFolder = YES;
+        item.isDir = YES;
+        item.path = documents;
+        item.bundleID = bid;
+        item.name = item.label = wq_display_name(bid) ?: bid;
+        item.childCount = -1;
+        item.folderSize = -1;
+        item.mode = st.st_mode;
+        item.uid = st.st_uid;
+        item.modified = wq_date_for_timespec(st.st_mtimespec);
+        item.created = [NSDate dateWithTimeIntervalSince1970:st.st_birthtimespec.tv_sec];
+        (void)wq_app_icon(bid);
+        [folders addObject:item];
+    };
+
+    // Always listed, even with nothing in it yet: this app's own Documents.
+    consider(own, NSHomeDirectory(), YES);
+
+    // Every other app's data container, from this app's own LaunchServices
+    // database (the one "Apps" already scans by): no LSApplicationWorkspace,
+    // which this iOS version answers with an empty list (see wq_lsapi_list_containers).
+    NSString *root = @"/private/var/mobile/Containers/Data/Application/";
+    for (NSString *path in wq_ls_container_paths(nil) ?: @[]) {
+        if (![path hasPrefix:root]) continue;
+        NSString *bid = wq_container_label(path);
+        if (![bid isEqualToString:own]) consider(bid, path, NO);
     }
     return folders;
 }
