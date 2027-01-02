@@ -4712,10 +4712,11 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
         UIBarButtonItem *rename = tool(@"pencil", WQLocalizedNullable(@"Rename"), @selector(renameSelectedFile));
         UIBarButtonItem *names = tool(@"list.bullet", WQLocalizedNullable(@"Share Names"), @selector(shareSelectedNames:));
         UIBarButtonItem *copy = tool(@"doc.on.doc", WQLocalizedNullable(@"Copy"), @selector(copySelectedFiles));
-        move.enabled = copy.enabled = zip.enabled = del.enabled = names.enabled = any;
+        UIBarButtonItem *group = tool(@"folder.badge.plus", WQLocalizedNullable(@"New Folder with Selection"), @selector(newFolderWithSelectedFiles));
+        move.enabled = copy.enabled = zip.enabled = del.enabled = names.enabled = group.enabled = any;
         rename.enabled = _selectedFiles.count == 1;   // issue #41
-        self.toolbarItems = wq_deleting_allowed() ? @[move, flex, copy, flex, rename, flex, zip, flex, names, flex, del]
-                                                  : @[move, flex, copy, flex, rename, flex, zip, flex, names];
+        self.toolbarItems = wq_deleting_allowed() ? @[move, flex, copy, flex, group, flex, rename, flex, zip, flex, names, flex, del]
+                                                  : @[move, flex, copy, flex, group, flex, rename, flex, zip, flex, names];
     } else if (gWQMovePaths.count) {
         UIBarButtonItem *cancel = [[UIBarButtonItem alloc] initWithTitle:WQLocalizedNullable(@"Cancel") style:UIBarButtonItemStylePlain
                                                                   target:self action:@selector(cancelMove)];
@@ -5912,7 +5913,8 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
                 [actions addObject:[UIAction actionWithTitle:WQLocalized(@"New Folder with Item") image:[UIImage systemImageNamed:@"folder.badge.plus"]
                                                   identifier:nil handler:^(UIAction *__unused a) {
                     WQItem *latest = currentItem();
-                    if (latest) [weakSelf promptNewFolderWithItem:latest];
+                    if (latest) [weakSelf promptNewFolderWithPaths:@[latest.path]
+                                                       identities:@[latest.identity ?: wq_item_identity(latest.path) ?: (id)NSNull.null]];
                 }]];
             }
             if (!current.isDir && current.isRegular &&
@@ -5975,8 +5977,17 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
     [self presentViewController:alert animated:YES completion:nil];
 }
 
-// As in Files: make a folder here and move the item into it.
-- (void)promptNewFolderWithItem:(WQItem *)item
+// As in Files: make a folder here and move the items into it.
+- (void)newFolderWithSelectedFiles
+{
+    NSArray<NSString *> *paths = [self selectedFilePaths];
+    if (!paths.count) return;
+    NSArray *identities = [self identitiesForPaths:paths];
+    [self exitFileSelection];
+    [self promptNewFolderWithPaths:paths identities:identities];
+}
+
+- (void)promptNewFolderWithPaths:(NSArray<NSString *> *)paths identities:(NSArray *)identities
 {
     UIAlertController *alert = wq_alert_controller(@"New Folder", WQVerbatim(_path), UIAlertControllerStyleAlert);
     NSString *suggested = [self unusedName:WQLocalized(@"New Folder") extension:@""];
@@ -5984,7 +5995,6 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
     [alert addAction:wq_alert_action(@"Cancel", UIAlertActionStyleCancel, nil)];
     __weak UIAlertController *weakAlert = alert;   // the action belongs to the alert
     NSString *parent = _path;
-    id identity = item.identity ?: wq_item_identity(item.path) ?: (id)NSNull.null;
     [alert addAction:wq_alert_action(@"Create", UIAlertActionStyleDefault, ^(UIAlertAction *__unused a) {
         NSString *name = weakAlert.textFields.firstObject.text;
         if (name.length == 0 || [name containsString:@"/"]) return;
@@ -5992,8 +6002,10 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
         [self runIO:^BOOL(NSString **error) {
             if (!wq_create_dir(folder, error)) return NO;
             NSString *first = nil;
-            if (!wq_move_batch(@[item.path], @[identity], folder, &first)) return YES;
-            if (error) *error = first;
+            NSUInteger failed = wq_move_batch(paths, identities, folder, &first);
+            if (!failed) return YES;
+            if (error) *error = paths.count == 1 ? first
+                : WQLocalizedFormat(@"Items not moved: %lu of %lu.\n\n%@", (unsigned long)failed, (unsigned long)paths.count, first);
             rmdir(folder.fileSystemRepresentation);   // only removes it if still empty
             return NO;
         } failure:WQLocalizedNullable(@"Cannot move")];
