@@ -4976,7 +4976,13 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
 {
     _fileSelectItem.enabled = !_error && _all.count > 0;
     UIBarButtonItem *flex = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
-    if (_selectingFiles) {
+    if (_selectingFiles && _items.count && _items.firstObject.appFolder) {
+        UIBarButtonItem *hide = [[UIBarButtonItem alloc] initWithTitle:WQLocalizedNullable(@"Hide Selected")
+                                                                  style:wq_primary_button_style()
+                                                                 target:self action:@selector(hideSelectedAppFolders)];
+        hide.enabled = _selectedFiles.count > 0;
+        self.toolbarItems = @[flex, hide, flex];
+    } else if (_selectingFiles) {
         BOOL any = _selectedFiles.count > 0;
         // Icons, as in the Files app: with text, long translations (Spanish
         // "Mover · Renombrar · Comprimir") pushed Delete off the screen. The
@@ -5899,7 +5905,6 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
 {
     if (_error || index >= _items.count) return;
     if (_selectingFiles) {
-        if (_items[index].appFolder) return;
         NSString *path = _items[index].path;
         if ([_selectedFiles containsObject:path]) [_selectedFiles removeObject:path];
         else [_selectedFiles addObject:path];
@@ -6058,6 +6063,26 @@ static NSSet<NSString *> *wq_backed_up_bundle_ids(void)
         actionProvider:^UIMenu *(NSArray<UIMenuElement *> *__unused suggested) {
         return [UIMenu menuWithTitle:@"" children:@[action]];
     }];
+}
+
+// Hide every app folder currently checked (issue #17 follow-up: doing this
+// one at a time via touch-and-hold was tedious with a long app list).
+- (void)hideSelectedAppFolders
+{
+    if (!_selectedFiles.count) return;
+    NSString *mine = NSBundle.mainBundle.bundleIdentifier;
+    NSMutableArray<NSString *> *bids = [NSMutableArray new];
+    for (WQItem *item in _items)
+        if (item.appFolder && item.bundleID && ![item.bundleID isEqualToString:mine] && [_selectedFiles containsObject:item.path])
+            [bids addObject:item.bundleID];
+    if (bids.count) {
+        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+        NSMutableArray<NSString *> *hidden = [([defaults arrayForKey:WQAppFolderHiddenKey] ?: @[]) mutableCopy];
+        for (NSString *bid in bids) if (![hidden containsObject:bid]) [hidden addObject:bid];
+        [defaults setObject:hidden forKey:WQAppFolderHiddenKey];
+    }
+    [self exitFileSelection];
+    [self reload];
 }
 
 // The touch-and-hold menu of a row or tile.
@@ -9013,6 +9038,64 @@ static BOOL gHealthFailed;
 static void wq_apply_design(void);
 static BOOL wq_design_switch_allowed(UIViewController *host, UISwitch *toggle);
 
+// Lets a Favorite row, pill or card on Home accept a file dragged from a
+// folder list; dropping on it moves the file(s) into that favorite's folder.
+@interface WQFolderDropTarget : NSObject <UIDropInteractionDelegate>
+@property (nonatomic, copy) NSString *path;
+@property (nonatomic, weak) UIViewController *host;
+@end
+
+@implementation WQFolderDropTarget
+
+- (BOOL)acceptsPaths:(NSArray<NSString *> *)paths
+{
+    if (!paths.count || !self.path) return NO;
+    NSString *dest = WQCanonicalVarPath(self.path);
+    for (NSString *path in paths) {
+        NSString *source = WQCanonicalVarPath(path);
+        if ([source.stringByDeletingLastPathComponent isEqualToString:dest] || [source isEqualToString:dest] ||
+            [dest hasPrefix:[source stringByAppendingString:@"/"]]) return NO;
+    }
+    return YES;
+}
+
+- (UIDropProposal *)dropInteraction:(UIDropInteraction *)__unused interaction sessionDidUpdate:(id<UIDropSession>)session
+{
+    BOOL ok = [self acceptsPaths:session.localDragSession.localContext];
+    return [[UIDropProposal alloc] initWithDropOperation:ok ? UIDropOperationMove : UIDropOperationCancel];
+}
+
+- (void)dropInteraction:(UIDropInteraction *)__unused interaction performDrop:(id<UIDropSession>)session
+{
+    NSArray<NSString *> *paths = session.localDragSession.localContext;
+    NSString *dest = self.path;
+    if (![self acceptsPaths:paths]) return;
+    NSMutableArray *identities = [NSMutableArray new];
+    for (NSString *path in paths) [identities addObject:wq_item_identity(path) ?: (id)NSNull.null];
+    __weak UIViewController *host = self.host;
+    dispatch_async(wq_io(), ^{
+        NSString *first = nil;
+        NSUInteger failed = wq_move_batch(paths, identities, dest, &first);
+        wq_carry_moved_colors(paths, dest);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (failed && host) wq_alert(host, WQLocalizedNullable(@"Cannot move"), first ?: @"Unknown error");
+        });
+    });
+}
+
+@end
+
+static char kWQFolderDropKey;
+
+static void wq_attach_folder_drop(UIView *view, NSString *path, UIViewController *host)
+{
+    WQFolderDropTarget *target = [WQFolderDropTarget new];
+    target.path = path;
+    target.host = host;
+    objc_setAssociatedObject(view, &kWQFolderDropKey, target, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [view addInteraction:[[UIDropInteraction alloc] initWithDelegate:target]];
+}
+
 @interface WQPrismHomeViewController : UIViewController
 @end
 
@@ -10371,6 +10454,13 @@ static void wq_windows_show(void);
     WQPrismCardView *phone = [[WQPrismCardView alloc] initWithTitle:@"On My iPhone" meta:@"" symbol:@"iphone" tone:@"blue" compact:YES];
     [phone addTarget:self action:@selector(openOnMyPhone) forControlEvents:UIControlEventTouchUpInside];
     [cards insertObject:phone atIndex:0];
+    __weak typeof(self) weakHome = self;
+    dispatch_async(wq_io(), ^{
+        NSString *found = wq_on_my_iphone_path(NULL);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (found && weakHome) wq_attach_folder_drop(phone, found, weakHome);
+        });
+    });
     BOOL singleColumn = _homeLayout == WQHomeLayoutMinimal || (_homeLayout == WQHomeLayoutFlow && !_wideHome);
     for (NSUInteger i = 0; i < cards.count; i += singleColumn ? 1 : 2) {
         if (singleColumn || (_homeLayout == WQHomeLayoutFlow && i + 1 == cards.count)) {
@@ -10462,6 +10552,7 @@ static void wq_windows_show(void);
             card.metaLabel.textAlignment = NSTextAlignmentLeft;
             card.accessibilityIdentifier = @"favorite-row";
             [card showFolderColorForPath:path];
+            wq_attach_folder_drop(card, path, weakSelf);
             [_favoritesList addArrangedSubview:card];
             continue;
         }
@@ -10483,6 +10574,7 @@ static void wq_windows_show(void);
         // Long press: the menu; a tap still opens the folder.
         button.menu = menuFor();
         button.showsMenuAsPrimaryAction = NO;
+        wq_attach_folder_drop(button, path, weakSelf);
         [_favoritesStack addArrangedSubview:button];
     }
 }
@@ -10661,21 +10753,29 @@ static void wq_windows_show(void);
     [super presentViewController:controller animated:animated completion:completion];
 }
 
+// On My iPhone's folder, or nil. Reads the disk: call it on wq_io().
+static NSString *wq_on_my_iphone_path(NSString **failure)
+{
+    NSString *root = @"/private/var/mobile/Containers/Shared/AppGroup", *error = nil, *found = nil;
+    for (NSString *name in wq_list(root, &error)) {
+        NSString *dir = [root stringByAppendingPathComponent:name.lastPathComponent];
+        if ([wq_container_label(dir) isEqualToString:@"group.com.apple.FileProvider.LocalStorage"]) {
+            found = [dir stringByAppendingPathComponent:@"File Provider Storage"];
+            break;
+        }
+    }
+    if (!found && failure) *failure = error ?: root;
+    return found;
+}
+
 - (void)openOnMyPhone
 {
     __weak typeof(self) weakSelf = self;
     dispatch_async(wq_io(), ^{
-        NSString *root = @"/private/var/mobile/Containers/Shared/AppGroup", *error = nil, *found = nil;
-        for (NSString *name in wq_list(root, &error)) {
-            NSString *dir = [root stringByAppendingPathComponent:name.lastPathComponent];
-            if ([wq_container_label(dir) isEqualToString:@"group.com.apple.FileProvider.LocalStorage"]) {
-                found = [dir stringByAppendingPathComponent:@"File Provider Storage"];
-                break;
-            }
-        }
+        NSString *failure = nil, *found = wq_on_my_iphone_path(&failure);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (found) [weakSelf openPath:found title:@"On My iPhone"];
-            else if (weakSelf) wq_alert(weakSelf, @"Not found", WQVerbatim(error ?: root));
+            else if (weakSelf) wq_alert(weakSelf, @"Not found", WQVerbatim(failure));
         });
     });
 }
@@ -12027,7 +12127,8 @@ static BOOL gWQWindowsTestingLaunch;   // the simulator fixture: a launch withou
 - (NSArray<WQNavigationController *> *)barNavs:(NSArray<WQNavigationController *> *)navs
 {
     if (!wq_tools_in_browse() || navs.count < WQWindowTabCount) return navs;
-    return @[navs[4], navs[0]];
+    // Recent, then the window switcher button, then Browse (issue #121 follow-up).
+    return @[navs[4], navs[3], navs[0]];
 }
 
 - (NSUInteger)shownTab
@@ -12076,7 +12177,7 @@ static BOOL gWQWindowsTestingLaunch;   // the simulator fixture: a launch withou
 {
     NSUInteger tab = _restorePending ? 0 : _list.currentWindow.tab;
     if (!wq_tools_in_browse()) return tab;
-    return tab == 4 ? 0 : 1;
+    return tab == 4 ? 0 : 2;
 }
 
 - (NSString *)identifierOf:(UINavigationController *)nav tab:(NSUInteger *)tab
@@ -12537,10 +12638,8 @@ void wq_open_in_new_window(UIViewController *from, NSString *path, NSString *tit
 - (void)viewDidAppear:(BOOL)animated
 {
     [super viewDidAppear:animated];
-    if (self.viewControllers.count > 2) {
-        WQNavigationController *cleanNav = self.viewControllers[2];
-        cleanNav.tabBarItem.title = WQLocalizedNullable(@"Clean");
-    }
+    for (WQNavigationController *nav in self.viewControllers)
+        if (nav.tabBarItem.tag == 2) nav.tabBarItem.title = WQLocalizedNullable(@"Clean");
 }
 
 @end
